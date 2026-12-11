@@ -70,13 +70,27 @@ extension PhotoAttachmentHelper {
     /// survive unchanged.
     static func stripWebPContainerMetadata(from data: Data) -> AnimatedContainerSanitizationOutcome {
         let bytes = [UInt8](data)
-        guard hasWebPHeader(bytes),
-              let chunks = webPChunkRanges(in: bytes, riffEnd: riffContentEnd(bytes: bytes)) else {
+        guard hasWebPHeader(bytes) else { return .unsafe }
+
+        // The RIFF header's size field must describe the container exactly:
+        // a truncated container cannot be validated (never guess at bytes the
+        // header does not cover), and bytes past the declared end are not
+        // part of the chunk stream at all — exactly where an appended
+        // `EXIF`/`XMP ` chunk or polyglot payload hides (issue #657).
+        let declaredEnd = 8 + Int(le32(bytes, at: 4))
+        guard declaredEnd >= 12, declaredEnd <= bytes.count else { return .unsafe }
+        guard let chunks = webPChunkRanges(in: bytes, riffEnd: declaredEnd) else {
             return .unsafe
         }
-        guard chunks.contains(where: { isMetadataChunk(fourCC(at: $0.lowerBound, in: bytes)) }) else {
+
+        let hasTrailingBytes = declaredEnd < bytes.count
+        guard hasTrailingBytes || chunks.contains(where: { isMetadataChunk(fourCC(at: $0.lowerBound, in: bytes)) })
+        else {
             return .clean
         }
+        // `rewrittenWebP` rebuilds the container from the validated chunk
+        // ranges and repatches the RIFF size, so trailing bytes never survive
+        // either path.
         return .sanitized(rewrittenWebP(bytes: bytes, keeping: chunks))
     }
 
@@ -87,12 +101,10 @@ extension PhotoAttachmentHelper {
             && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 // "WEBP"
     }
 
-    private static func riffContentEnd(bytes: [UInt8]) -> Int {
-        min(8 + Int(le32(bytes, at: 4)), bytes.count)
-    }
-
     /// Ranges of every top-level RIFF chunk (including its pad byte), or nil
-    /// when a chunk size overruns the container.
+    /// when a chunk size overruns the container or the walk does not consume
+    /// `riffEnd` exactly — 1–7 leftover bytes inside the declared container
+    /// are unparsed bytes the walker cannot vouch for (issue #657).
     private static func webPChunkRanges(in bytes: [UInt8], riffEnd: Int) -> [Range<Int>]? {
         var ranges: [Range<Int>] = []
         var offset = 12
@@ -100,9 +112,13 @@ extension PhotoAttachmentHelper {
             let size = Int(le32(bytes, at: offset + 4))
             let payloadEnd = offset + 8 + size
             guard payloadEnd <= riffEnd else { return nil }
-            ranges.append(offset..<min(payloadEnd + (size & 1), bytes.count)) // odd chunks carry a pad byte
-            offset = payloadEnd + (size & 1)
+            // Odd-sized chunks carry a pad byte, but a final chunk may legally
+            // end without one — never copy past `riffEnd` to "pad" it.
+            let rangeEnd = size & 1 == 1 && payloadEnd < riffEnd ? payloadEnd + 1 : payloadEnd
+            ranges.append(offset..<rangeEnd)
+            offset = rangeEnd
         }
+        guard offset == riffEnd else { return nil }
         return ranges.isEmpty ? nil : ranges
     }
 
@@ -157,7 +173,14 @@ extension PhotoAttachmentHelper {
         // The walk must end at the trailer for the container to count as
         // structurally complete; anything else falls back to a re-encode.
         guard let trailer = blocks.last, bytes[trailer.range.lowerBound] == 0x3B else { return .unsafe }
-        let dropRanges = blocks.filter(\.isMetadata).map(\.range)
+        var dropRanges = blocks.filter(\.isMetadata).map(\.range)
+        // Bytes after the trailer are not part of the GIF block stream: an
+        // appended EXIF/XMP/GPS payload (or polyglot tail) hides exactly
+        // there, so it is dropped rather than passed through on either the
+        // `.clean` or `.sanitized` path (issue #657).
+        if trailer.range.upperBound < bytes.count {
+            dropRanges.append(trailer.range.upperBound..<bytes.count)
+        }
         guard !dropRanges.isEmpty else { return .clean }
         return .sanitized(Data(splicing(bytes, removing: dropRanges)))
     }
@@ -190,8 +213,11 @@ extension PhotoAttachmentHelper {
                 blocks.append(GIFBlock(range: offset..<end, isMetadata: false))
                 offset = end
             case 0x3B: // trailer
-                blocks.append(GIFBlock(range: offset..<bytes.count, isMetadata: false))
-                offset = bytes.count
+                // Record only the trailer byte itself. Anything after it is
+                // outside the block stream and is dropped by the caller
+                // (issue #657) — never absorbed into a "trailer block".
+                blocks.append(GIFBlock(range: offset..<(offset + 1), isMetadata: false))
+                return blocks
             default:
                 return nil
             }
