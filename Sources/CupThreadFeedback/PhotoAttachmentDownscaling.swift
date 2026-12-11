@@ -27,7 +27,7 @@ extension PhotoAttachmentHelper {
     /// - Parameters:
     ///   - data: The raw image bytes, typically an oversized photo.
     ///   - limit: Maximum allowed size in bytes for the returned data.
-    ///   - maxDimension: Cap for the longest pixel edge of the decoded bitmap.
+    ///   - maxDimension: Cap for the longest pixel edge of the decoded bitmap. Zero, negative, NaN, or infinite values are refused rather than decoding unconstrained (PERF-6).
     /// - Returns: JPEG bytes no larger than `limit`, or `nil` when the data
     ///   cannot be decoded as an image or still exceeds `limit` at the lowest
     ///   quality.
@@ -36,6 +36,10 @@ extension PhotoAttachmentHelper {
         limit: Int,
         maxDimension: CGFloat = 4096
     ) -> Data? {
+        // An invalid cap would be forwarded into
+        // `kCGImageSourceThumbnailMaxPixelSize` and decode at native
+        // resolution (issue #658) — refuse it instead.
+        guard maxDimension.isFinite, maxDimension > 0 else { return nil }
         guard !data.isEmpty, limit > 0,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
         else {
@@ -89,7 +93,7 @@ extension PhotoAttachmentHelper {
     ///   - data: The raw image bytes from the photo picker.
     ///   - limit: Maximum allowed upload size in bytes.
     ///   - stripSensitiveMetadata: Whether to re-encode and strip EXIF/GPS metadata.
-    ///   - maxDimension: Cap for the longest pixel edge of decoded bitmaps during downscaling or transcoding. `nil` selects the default cap (`4096`): no pass in this pipeline decodes unconstrained.
+    ///   - maxDimension: Cap for the longest pixel edge of decoded bitmaps during downscaling or transcoding. `nil` — or any unusable value (zero, negative, NaN, infinite) — selects the default cap (`4096`): no pass in this pipeline decodes unconstrained.
     /// - Returns: The prepared photo ready for upload.
     /// - Throws: ``AttachmentValidationError/unsupportedType`` for SVG or,
     ///   when `stripSensitiveMetadata` is `false`, for undecodable bytes;
@@ -107,10 +111,15 @@ extension PhotoAttachmentHelper {
 
         // Normalize the cap once (PERF-6): a caller's explicit `nil` means
         // "the default cap" for every decode below, so the transcode and the
-        // post-transcode downscale stay bounded. Only
+        // post-transcode downscale stay bounded. An explicit but unusable
+        // cap — zero, negative, NaN, or infinite — falls back to the same
+        // default instead of decoding unconstrained (issue #658). Only
         // `jpegRepresentationResampled(from:maxDimension:)` documents `nil` as
         // unconstrained, and this pipeline never forwards `nil` to it.
-        let effectiveMaxDimension = maxDimension ?? 4096
+        let requestedMaxDimension = maxDimension ?? 4096
+        let effectiveMaxDimension = requestedMaxDimension.isFinite && requestedMaxDimension > 0
+            ? requestedMaxDimension
+            : 4096
 
         if looksLikeSVG(data) {
             throw AttachmentValidationError.unsupportedType

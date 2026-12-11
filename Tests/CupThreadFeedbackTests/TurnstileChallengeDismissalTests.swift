@@ -191,6 +191,132 @@ struct TurnstileChallengeDismissalTests {
         #expect(cancelCount == 0)
     }
 
+    // MARK: Exactly-once settlement (issue #649)
+
+    @Test @MainActor func resolveClaimsTheSettlementOnlyOnce() {
+        var settlement = TurnstileChallengeSettlement()
+        let challenge = Self.makeChallenge()
+        settlement.register(challenge)
+
+        let firstClaim = settlement.resolve(challenge)
+        #expect(firstClaim)
+        // A duplicate bridge token or a second terminal callback must not
+        // claim the same challenge again.
+        let secondClaim = settlement.resolve(challenge)
+        #expect(!secondClaim)
+    }
+
+    @Test @MainActor func lateVerifiedAfterCancelIsIgnored() {
+        // Cancel runs first; the widget mints and posts its token while the
+        // sheet is still animating away. The late token must not resume the
+        // cancelled submission or delete-then-reuse a spooled file.
+        var resumeCount = 0
+        var cancelCount = 0
+        let challenge = Self.makeChallenge(
+            resume: { _ in resumeCount += 1 },
+            cancel: { cancelCount += 1 }
+        )
+        var settlement = TurnstileChallengeSettlement()
+        settlement.register(challenge)
+
+        // The modifier's onCancel closure.
+        if settlement.resolve(challenge) {
+            challenge.cancel()
+        }
+        // The modifier's onVerified closure, arriving late.
+        if settlement.resolve(challenge) {
+            challenge.resume("tok-late")
+        }
+
+        #expect(cancelCount == 1)
+        #expect(resumeCount == 0)
+        // The dismissal that follows stays a no-op.
+        #expect(settlement.settleOnDismiss(for: challenge.id) == nil)
+    }
+
+    @Test @MainActor func lateCancelAfterVerifiedIsIgnored() {
+        var resumeCount = 0
+        var cancelCount = 0
+        let challenge = Self.makeChallenge(
+            resume: { _ in resumeCount += 1 },
+            cancel: { cancelCount += 1 }
+        )
+        var settlement = TurnstileChallengeSettlement()
+        settlement.register(challenge)
+
+        if settlement.resolve(challenge) {
+            challenge.resume("tok-single-use")
+        }
+        if settlement.resolve(challenge) {
+            challenge.cancel()
+        }
+
+        #expect(resumeCount == 1)
+        #expect(cancelCount == 0)
+    }
+
+    @Test @MainActor func resolveBeforeRegistrationStillClaimsExactlyOnce() {
+        // The bridge can deliver a token before the sheet's `onAppear`
+        // registers the challenge: the claim must not depend on registration,
+        // and the later registration must not make the challenge settleable
+        // again.
+        var resumeCount = 0
+        var cancelCount = 0
+        let challenge = Self.makeChallenge(
+            resume: { _ in resumeCount += 1 },
+            cancel: { cancelCount += 1 }
+        )
+        var settlement = TurnstileChallengeSettlement()
+
+        let earlyClaim = settlement.resolve(challenge)
+        #expect(earlyClaim)
+        challenge.resume("tok-early")
+        settlement.register(challenge)
+        let secondClaim = settlement.resolve(challenge)
+        #expect(!secondClaim)
+        #expect(settlement.settleOnDismiss(for: challenge.id) == nil)
+        settlement.settleOnDismiss(for: challenge.id)?.cancel()
+
+        #expect(resumeCount == 1)
+        #expect(cancelCount == 0)
+    }
+
+    @Test @MainActor func staleCallbackCannotClearANewerChallenge() {
+        var firstResumeCount = 0
+        var secondCancelCount = 0
+        var settlement = TurnstileChallengeSettlement()
+        let first = Self.makeChallenge()
+        let second = Self.makeChallenge(cancel: { secondCancelCount += 1 })
+
+        settlement.register(first)
+        let firstClaim = settlement.resolve(first)
+        #expect(firstClaim)
+        settlement.register(second)
+
+        // A late callback for the settled challenge must neither claim
+        // anything nor touch the newer presentation.
+        let staleClaim = settlement.resolve(first)
+        #expect(!staleClaim)
+        #expect(settlement.settleOnDismiss(for: first.id) == nil)
+        // The newer challenge is still owned by the settlement.
+        let secondClaim = settlement.resolve(second)
+        #expect(secondClaim)
+        #expect(firstResumeCount == 0)
+        #expect(secondCancelCount == 0)
+    }
+
+    @Test @MainActor func duplicateVerifiedMessagesResumeOnce() {
+        var resumeCount = 0
+        let challenge = Self.makeChallenge(resume: { _ in resumeCount += 1 })
+        var settlement = TurnstileChallengeSettlement()
+        settlement.register(challenge)
+
+        for _ in 0..<3 where settlement.resolve(challenge) {
+            challenge.resume("tok-single-use")
+        }
+        #expect(resumeCount == 1)
+    }
+
     // MARK: Wiring
 
     /// Reads a SDK source file relative to this test file, walking up to the
@@ -225,6 +351,14 @@ struct TurnstileChallengeDismissalTests {
             !modifier.contains("onDismiss: settleOnDismiss"),
             "a sheet-wide dismissal hook cannot tell which challenge disappeared (#539)"
         )
+        #expect(
+            modifier.contains("guard settlement.resolve(challenge) else { return }"),
+            "both terminal closures must check the exactly-once claim before answering (#649)"
+        )
+        #expect(
+            modifier.contains("if pending?.id == challenge.id {"),
+            "a late callback must not clear a newer pending challenge (#649)"
+        )
     }
 
     @Test func sheetRefusesInteractiveDismissal() throws {
@@ -233,6 +367,14 @@ struct TurnstileChallengeDismissalTests {
         #expect(
             sheet.contains(".interactiveDismissDisabled()"),
             "a swipe-down must not strand the caller's pending challenge (#539)"
+        )
+        #expect(
+            sheet.contains("guard !hasSettled else { return }"),
+            "the sheet must ignore terminal callbacks after it has settled (#649)"
+        )
+        #expect(
+            sheet.contains(".disabled(hasSettled)"),
+            "the Cancel button must be disabled once the sheet has settled (#649)"
         )
     }
 

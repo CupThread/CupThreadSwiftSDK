@@ -25,6 +25,11 @@ struct PendingTurnstileChallenge: Identifiable {
 /// one invocation.
 struct TurnstileChallengeSettlement {
     private var outstanding: PendingTurnstileChallenge?
+    /// Challenges already settled by this presentation cycle. A bridge
+    /// callback can arrive before the sheet's `onAppear` registers the
+    /// challenge, so the claim cannot rely on the registration alone
+    /// (issue #649).
+    private var settledIDs: Set<PendingTurnstileChallenge.ID> = []
 
     /// Records the challenge the sheet is currently presenting.
     ///
@@ -32,14 +37,25 @@ struct TurnstileChallengeSettlement {
     /// refuse to present a second challenge while one is pending, or the
     /// first challenge's `cancel` closure would be dropped unrun.
     mutating func register(_ challenge: PendingTurnstileChallenge) {
-        guard outstanding == nil else { return }
+        guard outstanding == nil, !settledIDs.contains(challenge.id) else { return }
         outstanding = challenge
     }
 
-    /// Marks the challenge as answered by an explicit sheet action.
-    mutating func resolve(_ challenge: PendingTurnstileChallenge) {
-        guard outstanding?.id == challenge.id else { return }
+    /// Claims the challenge for one terminal action, returning `true` only to
+    /// the first caller. Every other path — a Cancel tap, a late bridge token
+    /// during the dismissal animation, a duplicate `success` message — must
+    /// check the claim before running `resume`/`cancel`, so at most one of
+    /// them ever runs (issue #649).
+    @discardableResult
+    mutating func resolve(_ challenge: PendingTurnstileChallenge) -> Bool {
+        guard !settledIDs.contains(challenge.id) else { return false }
+        // A callback may only claim a challenge this settlement owns or has
+        // not registered yet; a different outstanding challenge belongs to a
+        // newer presentation and must not be settled by a stale callback.
+        if let outstanding, outstanding.id != challenge.id { return false }
         outstanding = nil
+        claim(challenge.id)
+        return true
     }
 
     /// The presented content went away. Settles only the challenge whose
@@ -47,9 +63,20 @@ struct TurnstileChallengeSettlement {
     /// before the previous sheet's lifecycle callback runs, and that late
     /// callback must not cancel the newer attempt.
     mutating func settleOnDismiss(for id: PendingTurnstileChallenge.ID) -> PendingTurnstileChallenge? {
-        guard outstanding?.id == id else { return nil }
-        defer { outstanding = nil }
+        guard let outstanding, outstanding.id == id else { return nil }
+        self.outstanding = nil
+        claim(id)
         return outstanding
+    }
+
+    /// Records `id` as settled, keeping the history small: a surface lives
+    /// for the app's lifetime, so the set is capped rather than growing with
+    /// every presented challenge.
+    private mutating func claim(_ id: PendingTurnstileChallenge.ID) {
+        if settledIDs.count >= 32 {
+            settledIDs.removeAll()
+        }
+        settledIDs.insert(id)
     }
 }
 
@@ -74,13 +101,20 @@ private struct TurnstileChallengeSheetModifier: ViewModifier {
             TurnstileChallengeSheet(
                 challengeURL: challenge.presentation.url,
                 onVerified: { token in
-                    settlement.resolve(challenge)
-                    pending = nil
+                    // Claim the settlement before answering: a late Cancel
+                    // tap or a duplicate bridge token must not run a second
+                    // terminal action (issue #649).
+                    guard settlement.resolve(challenge) else { return }
+                    if pending?.id == challenge.id {
+                        pending = nil
+                    }
                     challenge.resume(token)
                 },
                 onCancel: {
-                    settlement.resolve(challenge)
-                    pending = nil
+                    guard settlement.resolve(challenge) else { return }
+                    if pending?.id == challenge.id {
+                        pending = nil
+                    }
                     challenge.cancel()
                 }
             )
