@@ -206,6 +206,17 @@ extension FeedbackClient {
     /// transient Keychain failure cannot leave the identity or the subscriber
     /// email stranded on the device (SEC-29).
     ///
+    /// The identity is resolved read-only before anything is sent (issue
+    /// #656): when the Keychain cannot be read, the call throws
+    /// ``FeedbackClientError/identityStorageInaccessible(status:)`` instead
+    /// of erasing a freshly minted token the server has never seen — which
+    /// would silently report a success that erased nothing, or destroy an
+    /// unreadable stored identity during cleanup whose server data can then
+    /// never be erased. When the store holds no identity at all, nothing is
+    /// minted: a signed-in session still dispatches the erasure (the bearer
+    /// token covers the identity-linked rows), otherwise the call returns
+    /// `erased: false` without a network round trip.
+    ///
     /// Like ``eraseMyData(userToken:)``, a resolved authentication-provider
     /// token is presented as `Authorization: Bearer …`, so for a signed-in
     /// user erasure covers every profile linked to their identity in this
@@ -216,7 +227,9 @@ extension FeedbackClient {
     /// - Returns: Whether a profile was erased, plus
     ///   ``DataErasureResult/localCleanupPending`` when the on-device cleanup
     ///   still needs a retry.
-    /// - Throws: Same errors as ``eraseMyData(userToken:)``.
+    /// - Throws: Same errors as ``eraseMyData(userToken:)``, plus
+    ///   ``FeedbackClientError/identityStorageInaccessible(status:)`` when
+    ///   the stored identity cannot be read.
     public func eraseMyData(store: UserTokenStore) async throws -> DataErasureResult {
         try await eraseMyData(
             store: store,
@@ -235,14 +248,83 @@ extension FeedbackClient {
         subscriptionStore: ChangelogSubscriptionStore?,
         cleanupState: DataErasureCleanupState? = nil
     ) async throws -> DataErasureResult {
-        let result = try await eraseMyData(userToken: store.token)
-        // A previous call may have failed to confirm local cleanup (locked
-        // Keychain); its marker forces the idempotent `erased: false` replay
-        // to retry the cleanup instead of skipping it (#496).
-        guard result.erased || (cleanupState?.isPending ?? false) else {
-            return result
+        // Resolve the identity the erasure addresses read-only (issue #656):
+        // reading through `store.token` would mint and serve a fresh
+        // ephemeral UUID whenever the Keychain cannot be read, and erasing
+        // that token either silently reports a success that erased nothing
+        // (the anonymous row 404s) or, worse, lets the follow-up
+        // `store.reset()` destroy a stored-but-unreadable identity whose
+        // server data can then never be erased.
+        switch store.storedIdentityForErasure() {
+        case .inaccessible(let status):
+            throw FeedbackClientError.identityStorageInaccessible(status: status)
+
+        case .notFound:
+            if await resolveAuthenticatedAccess() {
+                // Signed in with no stored anonymous identity: the bearer
+                // token lets the server cover the identity-linked rows.
+                // A fresh ephemeral UUID addresses nothing on this device,
+                // is never persisted, and is never served again — nothing
+                // is minted into the store (issue #656).
+                let ephemeral = UUID().uuidString.lowercased()
+                let result = try await eraseMyData(userToken: ephemeral)
+                guard result.erased || (cleanupState?.isPending ?? false) else {
+                    return result
+                }
+                return finishErasureLocalCleanup(
+                    result,
+                    store: store,
+                    subscriptionStore: subscriptionStore,
+                    cleanupState: cleanupState,
+                    resetIdentity: false
+                )
+            }
+            if cleanupState?.isPending == true {
+                // A previous call confirmed the server erasure but failed
+                // the local cleanup; finish it (SEC-29) — there is still no
+                // stored identity to send.
+                return finishErasureLocalCleanup(
+                    DataErasureResult(erased: false, endUserId: nil),
+                    store: store,
+                    subscriptionStore: subscriptionStore,
+                    cleanupState: cleanupState,
+                    resetIdentity: true
+                )
+            }
+            // No stored identity, no linked session, no outstanding
+            // cleanup: there is nothing to erase and nothing to mint.
+            return DataErasureResult(erased: false, endUserId: nil)
+
+        case .found(let identityToken):
+            let result = try await eraseMyData(userToken: identityToken)
+            // A previous call may have failed to confirm local cleanup (locked
+            // Keychain); its marker forces the idempotent `erased: false` replay
+            // to retry the cleanup instead of skipping it (#496).
+            guard result.erased || (cleanupState?.isPending ?? false) else {
+                return result
+            }
+            return finishErasureLocalCleanup(
+                result,
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState,
+                resetIdentity: true
+            )
         }
-        let identityReset = store.reset()
+    }
+
+    /// Confirms the local side of a completed erasure round trip: drops the
+    /// store's identity (unless the round trip never addressed a stored
+    /// identity) and the remembered subscription email, and reports whether
+    /// either deletion went unconfirmed (SEC-29).
+    private func finishErasureLocalCleanup(
+        _ result: DataErasureResult,
+        store: UserTokenStore,
+        subscriptionStore: ChangelogSubscriptionStore?,
+        cleanupState: DataErasureCleanupState?,
+        resetIdentity: Bool
+    ) -> DataErasureResult {
+        let identityReset = resetIdentity ? store.reset() : true
         let subscriptionCleared = subscriptionStore?.clear() ?? true
         let cleanupPending = !(identityReset && subscriptionCleared)
         cleanupState?.setPending(cleanupPending)

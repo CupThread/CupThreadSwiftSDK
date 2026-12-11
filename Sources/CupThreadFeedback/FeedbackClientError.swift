@@ -193,6 +193,18 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
     /// Pass `.unset` to leave the attribute unchanged, or send a concrete
     /// value. `attribute` names the rejected field for diagnostics.
     case attributeNotClearable(attribute: String)
+    /// The anonymous identity could not be read from the Keychain while
+    /// ``FeedbackClient/eraseMyData(store:)`` resolved what to erase
+    /// (issue #656): the backing store or a legacy adoption source answered
+    /// with a non-`errSecItemNotFound` Security status (e.g.
+    /// `errSecInteractionNotAllowed` while the device is locked before first
+    /// unlock), so the real identity may still exist. Nothing was sent and
+    /// nothing was deleted — the SDK refuses to erase a token the server has
+    /// never seen (which would silently bypass the erasure) or to reset a
+    /// store it could not read (which would permanently orphan server data).
+    /// Retry once the Keychain is readable. `status` is the raw
+    /// Security-framework result for diagnostics.
+    case identityStorageInaccessible(status: OSStatus)
     /// A payment-attribute report carried a `plan`, `mrr`, or `currency`
     /// **value** the live `EndUserAttributesInput` schema can only reject
     /// (issue #607): either the SDK rejected it locally before any signing
@@ -297,6 +309,8 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
              .alreadyFinalized, .imageUploadFailed, .reservedPlanValue, .textTooLong,
              .attributeNotClearable, .invalidEmailAddress, .invalidAttributeValue, .tooManyAttachments,
              .invalidInput, .invalidIdentityToken:
+            return nil
+        case .identityStorageInaccessible:
             return nil
         }
     }
@@ -405,6 +419,9 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
              .authenticationRequired, .textTooLong, .attributeNotClearable, .invalidInput,
              .invalidIdentityToken:
             return nil
+        case .identityStorageInaccessible:
+            // Rejected locally, so there is no request id to quote.
+            return nil
         }
     }
 
@@ -443,6 +460,9 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
         case .attributeNotClearable:
             // Rejected client-side, so there is no request id to quote.
             return CupThreadStrings.tr("cupthread.error.attribute_not_clearable")
+        case .identityStorageInaccessible:
+            // Rejected client-side, so there is no request id to quote.
+            return CupThreadStrings.tr("cupthread.error.identity_storage_inaccessible")
         case .uploaderIdentityRequired(_, let requestId):
             return CupThreadStrings.tr("cupthread.error.uploader_identity_required") + Self.requestIdSuffix(requestId)
         case .uploaderMismatch(_, let requestId):

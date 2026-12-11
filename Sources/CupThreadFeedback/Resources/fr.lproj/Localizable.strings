@@ -251,3 +251,6 @@
 
 /* issue #401: unexpected server-side storage failure on an upload intake (HTTP 500 image_upload_failed) */
 "cupthread.error.image_upload_failed" = "Le téléversement de la pièce jointe a échoué côté serveur. Veuillez réessayer.";
+
+/* issue #656: erasure refused because the identity storage could not be read */
+"cupthread.error.identity_storage_inaccessible" = "La suppression des données n'a pas pu être effectuée : le stockage sécurisé de l'appareil n'a pas pu être lu. Rien n'a été envoyé ni supprimé — déverrouillez votre appareil et réessayez.";

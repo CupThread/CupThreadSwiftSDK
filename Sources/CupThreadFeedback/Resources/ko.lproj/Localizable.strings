@@ -251,3 +251,6 @@
 
 /* issue #401: unexpected server-side storage failure on an upload intake (HTTP 500 image_upload_failed) */
 "cupthread.error.image_upload_failed" = "서버에서 첨부 파일 업로드가 실패했습니다. 다시 시도해 주세요.";
+
+/* issue #656: erasure refused because the identity storage could not be read */
+"cupthread.error.identity_storage_inaccessible" = "데이터 삭제를 완료할 수 없습니다: 기기의 보안 저장소를 읽을 수 없습니다. 아무것도 전송되거나 삭제되지 않았습니다. 기기 잠금을 해제한 후 다시 시도하세요.";
