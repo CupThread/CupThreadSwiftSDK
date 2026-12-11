@@ -668,6 +668,151 @@ struct PhotoMetadataStrippingTests {
         #expect(PhotoAttachmentHelper.stripGIFContainerMetadata(from: Data(malformedGIF)) == .unsafe)
     }
 
+    // MARK: - Trailing bytes outside the container (issue #657)
+
+    @Test func animatedGIFTrailingBytesAfterTrailerAreDropped() throws {
+        guard let frame1 = createTestImage(width: 40, height: 40),
+              let frame2 = createTestImage(width: 40, height: 40),
+              let cleanGIF = createGIFFixture(frames: [frame1, frame2]) else {
+            Issue.record("Failed to create GIF fixture")
+            return
+        }
+        let marker = "EXIF GPS 37.7749,-122.4194"
+        var bytes = [UInt8](cleanGIF)
+        bytes += Array(marker.utf8) // appended after the 0x3B trailer
+
+        let outcome = PhotoAttachmentHelper.stripGIFContainerMetadata(from: Data(bytes))
+        guard case .sanitized(let stripped) = outcome else {
+            Issue.record("Expected .sanitized for a GIF with trailing bytes, got \(outcome)")
+            return
+        }
+        // The appended payload is gone, the trailer is the last byte again,
+        // and every frame survives byte-for-byte.
+        #expect(stripped.range(of: Data(marker.utf8)) == nil)
+        #expect([UInt8](stripped).last == 0x3B)
+        #expect(stripped == cleanGIF)
+        #expect(PhotoAttachmentHelper.verifiesFrameCount(of: stripped, expected: 2))
+    }
+
+    @Test func animatedGIFMetadataExtensionsAndTrailingBytesAreBothRemoved() throws {
+        guard let fixture = createAnimatedGIFWithMetadataExtensions(
+            gpsMarker: "SEC10 GPS trailing",
+            commentMarker: "SEC10 author note",
+            xmpMarker: "SEC10 <x:xmpmeta>trailing</x:xmpmeta>"
+        ) else {
+            Issue.record("Failed to create GIF fixture")
+            return
+        }
+        let tailMarker = "SEC10 appended tail payload"
+        var bytes = [UInt8](fixture.data)
+        bytes += Array(tailMarker.utf8)
+
+        let outcome = PhotoAttachmentHelper.stripGIFContainerMetadata(from: Data(bytes))
+        guard case .sanitized(let stripped) = outcome else {
+            Issue.record("Expected .sanitized, got \(outcome)")
+            return
+        }
+        #expect(stripped.range(of: Data("SEC10 GPS trailing".utf8)) == nil)
+        #expect(stripped.range(of: Data("SEC10 author note".utf8)) == nil)
+        #expect(stripped.range(of: Data("SEC10 <x:xmpmeta>trailing</x:xmpmeta>".utf8)) == nil)
+        #expect(stripped.range(of: Data(tailMarker.utf8)) == nil)
+        #expect([UInt8](stripped).last == 0x3B)
+        #expect(PhotoAttachmentHelper.verifiesFrameCount(of: stripped, expected: 2))
+    }
+
+    @Test func strippingSensitiveMetadataDropsGIFTrailingBytesEndToEnd() throws {
+        guard let frame1 = createTestImage(width: 40, height: 40),
+              let frame2 = createTestImage(width: 40, height: 40),
+              let cleanGIF = createGIFFixture(frames: [frame1, frame2]) else {
+            Issue.record("Failed to create GIF fixture")
+            return
+        }
+        let marker = "SEC10 GIF tail end to end"
+        var bytes = [UInt8](cleanGIF)
+        bytes += Array(marker.utf8)
+
+        let stripped = try #require(PhotoAttachmentHelper.strippingSensitiveMetadata(from: Data(bytes)))
+        #expect(stripped.range(of: Data(marker.utf8)) == nil)
+        #expect(PhotoAttachmentHelper.verifiesFrameCount(of: stripped, expected: 2))
+    }
+
+    @Test func animatedWebPTrailingChunkPastDeclaredRIFFSizeIsDropped() throws {
+        let cleanWebP = createAnimatedWebPFixture()
+        let marker = "SEC10 appended EXIF chunk"
+        var bytes = [UInt8](cleanWebP)
+        var chunk: [UInt8] = Array("EXIF".utf8)
+        let payload = exifTIFFPayloadWithGPSMarker(marker)
+        chunk += [UInt8(truncatingIfNeeded: payload.count), 0, 0, 0]
+        chunk += payload
+        if payload.count % 2 == 1 { chunk.append(0x00) }
+        // Deliberately leave the RIFF size field untouched: the chunk sits
+        // past the declared container end, exactly like the reproduction.
+        bytes += chunk
+
+        let outcome = PhotoAttachmentHelper.stripWebPContainerMetadata(from: Data(bytes))
+        guard case .sanitized(let stripped) = outcome else {
+            Issue.record("Expected .sanitized for a WebP with trailing bytes, got \(outcome)")
+            return
+        }
+        #expect(stripped.range(of: Data(marker.utf8)) == nil)
+        // The container is rebuilt with its declared size repatched, so the
+        // sanitized output equals the original clean fixture.
+        #expect(stripped == cleanWebP)
+        #expect(PhotoAttachmentHelper.verifiesFrameCount(of: stripped, expected: 2))
+    }
+
+    @Test func strippingSensitiveMetadataDropsWebPTrailingChunkEndToEnd() throws {
+        let cleanWebP = createAnimatedWebPFixture()
+        var bytes = [UInt8](cleanWebP)
+        bytes += Array("EXIF".utf8) + [0x04, 0x00, 0x00, 0x00] + Array("GPS!".utf8)
+
+        let stripped = try #require(PhotoAttachmentHelper.strippingSensitiveMetadata(from: Data(bytes)))
+        #expect(stripped.range(of: Data("GPS!".utf8)) == nil)
+        #expect(stripped == cleanWebP)
+        #expect(PhotoAttachmentHelper.verifiesFrameCount(of: stripped, expected: 2))
+    }
+
+    @Test func animatedWebPTruncatedDeclaredSizeFailsClosed() {
+        var bytes = [UInt8](createAnimatedWebPFixture())
+        // Declare more bytes than the buffer holds: the container cannot be
+        // validated, so the walker must not clamp and guess.
+        let oversized = UInt32(bytes.count - 8 + 16)
+        bytes[4] = UInt8(truncatingIfNeeded: oversized)
+        bytes[5] = UInt8(truncatingIfNeeded: oversized >> 8)
+        bytes[6] = UInt8(truncatingIfNeeded: oversized >> 16)
+        bytes[7] = UInt8(truncatingIfNeeded: oversized >> 24)
+        #expect(PhotoAttachmentHelper.stripWebPContainerMetadata(from: Data(bytes)) == .unsafe)
+    }
+
+    @Test func animatedWebPLeftoverBytesInsideDeclaredEndFailClosed() {
+        var bytes = [UInt8](createAnimatedWebPFixture())
+        // Grow the declared container by four bytes and append them: the
+        // chunk walk cannot consume them, so they are unvalidated bytes
+        // inside the container rather than a clean pass-through.
+        let grown = UInt32(bytes.count - 8 + 4)
+        bytes[4] = UInt8(truncatingIfNeeded: grown)
+        bytes[5] = UInt8(truncatingIfNeeded: grown >> 8)
+        bytes[6] = UInt8(truncatingIfNeeded: grown >> 16)
+        bytes[7] = UInt8(truncatingIfNeeded: grown >> 24)
+        bytes += Array("GPS!".utf8)
+        #expect(PhotoAttachmentHelper.stripWebPContainerMetadata(from: Data(bytes)) == .unsafe)
+    }
+
+    @Test func animatedWebPOddFinalChunkWithoutPadNeverReadsPastDeclaredEnd() {
+        // A final odd-sized chunk with no pad byte must end exactly at the
+        // declared RIFF end; the walker must not copy the byte after it.
+        var bytes = [UInt8](createAnimatedWebPFixture())
+        let oddChunk: [UInt8] = Array("ICCP".utf8) + [0x03, 0x00, 0x00, 0x00] + [0xAA, 0xBB, 0xCC]
+        bytes += oddChunk
+        let exact = UInt32(bytes.count - 8)
+        bytes[4] = UInt8(truncatingIfNeeded: exact)
+        bytes[5] = UInt8(truncatingIfNeeded: exact >> 8)
+        bytes[6] = UInt8(truncatingIfNeeded: exact >> 16)
+        bytes[7] = UInt8(truncatingIfNeeded: exact >> 24)
+
+        #expect(PhotoAttachmentHelper.stripWebPContainerMetadata(from: Data(bytes)) == .clean)
+    }
+
     @Test func strippingSensitiveMetadataClearsVP8XFlagsOnPaddedVP8XContainer() {
         // Regression: the VP8X flag-clear was keyed on the low byte of the
         // 32-bit RIFF size, so a VP8X chunk whose declared size is a multiple
