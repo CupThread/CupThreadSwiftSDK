@@ -43,9 +43,15 @@ public struct WhatsNewView: View {
     /// from view-level tests, which cannot read `@State` writes (issue #533).
     @State private var serverRejection = ServerRejectionLatch()
     @Environment(\.sdkAppConfig) private var sdkAppConfig
+    /// The configuration the surface gate resolved for this presentation
+    /// (issue #646). Without an ancestor ``CupThreadTheme`` the environment
+    /// value stays `nil` inside this body — the gate injects below it — so the
+    /// gate publishes its resolved config through
+    /// ``SdkSurfaceConfigPreferenceKey`` and this state mirrors it.
+    @State private var surfaceConfig: PublicAppConfig?
 
     private var activeConfig: PublicAppConfig? {
-        configOverride ?? sdkAppConfig
+        configOverride ?? sdkAppConfig ?? surfaceConfig
     }
 
     var entries: [ChangelogEntry] { state.entries }
@@ -171,67 +177,69 @@ public struct WhatsNewView: View {
     }
 
     public var body: some View {
-        Group {
-            if isChangelogPermissionBlocked {
-                SdkPermissionDeniedView(
-                    titleKey: "cupthread.permission.changelog_title",
-                    descriptionKey: "cupthread.permission.changelog_description",
-                    retryAction: permissionRetryAction
-                )
-            } else {
-                #if os(tvOS)
-                tvList
-                #else
-                cardScroll
-                #endif
+        SdkSurfaceContainer(client: client, feature: .changelog) {
+            Group {
+                if isChangelogPermissionBlocked {
+                    SdkPermissionDeniedView(
+                        titleKey: "cupthread.permission.changelog_title",
+                        descriptionKey: "cupthread.permission.changelog_description",
+                        retryAction: permissionRetryAction
+                    )
+                } else {
+                    #if os(tvOS)
+                    tvList
+                    #else
+                    cardScroll
+                    #endif
+                }
             }
-        }
-        .navigationTitle(CupThreadStrings.tr("cupthread.whatsnew.title"))
-        #if os(iOS) || os(visionOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        // A failed refresh keeps the rendered entries and the subscribe footer
-        // in place; the failure surfaces as this transient top banner (issue
-        // #534). A first-load failure has no content to preserve and uses the
-        // full-screen `LoadErrorView` inside the two layouts instead.
-        .overlay(alignment: .top) {
-            if let reloadNotice {
-                InlineNoticeBanner(message: reloadNotice)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+            .navigationTitle(CupThreadStrings.tr("cupthread.whatsnew.title"))
+            #if os(iOS) || os(visionOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            // A failed refresh keeps the rendered entries and the subscribe footer
+            // in place; the failure surfaces as this transient top banner (issue
+            // #534). A first-load failure has no content to preserve and uses the
+            // full-screen `LoadErrorView` inside the two layouts instead.
+            .overlay(alignment: .top) {
+                if let reloadNotice {
+                    InlineNoticeBanner(message: reloadNotice)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
-        }
-        .autoClearNotice(reloadNoticeBinding)
-        .toolbar {
-            if isChangelogPermitted, !isChangelogPermissionBlocked {
-                subscribeToolbarItem
+            .autoClearNotice(reloadNoticeBinding)
+            .toolbar {
+                if isChangelogPermitted, !isChangelogPermissionBlocked {
+                    subscribeToolbarItem
+                }
             }
-        }
-        .sheet(isPresented: $isSubscribePresented) {
-            ChangelogSubscribeView(client: client, userToken: userToken)
-        }
-        .onChange(of: isSubscribePresented) { _, isPresented in
-            // Re-read the remembered subscription when the sheet closes so the
-            // entry points reflect a subscription made inside it.
-            if !isPresented {
+            .sheet(isPresented: $isSubscribePresented) {
+                ChangelogSubscribeView(client: client, userToken: userToken)
+            }
+            .onChange(of: isSubscribePresented) { _, isPresented in
+                // Re-read the remembered subscription when the sheet closes so the
+                // entry points reflect a subscription made inside it.
+                if !isPresented {
+                    subscription = subscriptionStore.subscriptionRecord()
+                }
+            }
+            .refreshable {
+                guard isChangelogPermitted else { return }
+                await loadEntries()
+            }
+            .task(id: loadTaskKey) {
+                await resolveAuthenticationAccess()
+                guard isChangelogPermitted else {
+                    state.handlePermissionDenied(generation: state.loadGeneration)
+                    return
+                }
                 subscription = subscriptionStore.subscriptionRecord()
+                await loadEntries()
             }
         }
-        .refreshable {
-            guard isChangelogPermitted else { return }
-            await loadEntries()
-        }
-        .task(id: loadTaskKey) {
-            await resolveAuthenticationAccess()
-            guard isChangelogPermitted else {
-                state.handlePermissionDenied(generation: state.loadGeneration)
-                return
-            }
-            subscription = subscriptionStore.subscriptionRecord()
-            await loadEntries()
-        }
-        .sdkSurface(client: client, feature: .changelog)
+        .onPreferenceChange(SdkSurfaceConfigPreferenceKey.self) { surfaceConfig = $0 }
     }
 
     // MARK: Content

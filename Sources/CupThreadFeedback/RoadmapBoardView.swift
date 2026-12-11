@@ -53,9 +53,15 @@ public struct RoadmapBoardView: View {
     /// from view-level tests, which cannot read `@State` writes (issue #533).
     @State private var serverRejection = ServerRejectionLatch()
     @Environment(\.sdkAppConfig) private var sdkAppConfig
+    /// The configuration the surface gate resolved for this presentation
+    /// (issue #646). Without an ancestor ``CupThreadTheme`` the environment
+    /// value stays `nil` inside this body — the gate injects below it — so the
+    /// gate publishes its resolved config through
+    /// ``SdkSurfaceConfigPreferenceKey`` and this state mirrors it.
+    @State private var surfaceConfig: PublicAppConfig?
 
     private var activeConfig: PublicAppConfig? {
-        configOverride ?? sdkAppConfig
+        configOverride ?? sdkAppConfig ?? surfaceConfig
     }
 
     private var isRoadmapPermitted: Bool {
@@ -108,17 +114,6 @@ public struct RoadmapBoardView: View {
     /// an admission slot on a guaranteed rejection.
     private var sentSearchText: String {
         FeatureRequestSearchLimits.sanitizedQuery(searchText) ?? ""
-    }
-
-    /// The throttle key for a query. The `roadmap|` prefix keeps board
-    /// searches distinct from the feature-request list's keys.
-    private func searchThrottleKey(for query: String) -> String {
-        "roadmap|\(query)"
-    }
-
-    /// The throttle key for the query currently in the search field.
-    private var searchThrottleKey: String {
-        searchThrottleKey(for: sentSearchText)
     }
 
     /// Whether this instance already rendered the results for its current
@@ -209,104 +204,106 @@ public struct RoadmapBoardView: View {
     }
 
     public var body: some View {
-        Group {
-            if isRoadmapPermissionBlocked {
-                SdkPermissionDeniedView(
-                    titleKey: "cupthread.permission.roadmap_title",
-                    descriptionKey: "cupthread.permission.roadmap_description",
-                    retryAction: permissionRetryAction
-                )
-            } else {
-            #if os(tvOS)
-            boardList
-            #elseif os(iOS)
-            if horizontalSizeClass == .compact {
-                pagedBoard
-            } else {
+        SdkSurfaceContainer(client: client, feature: .roadmap) {
+            Group {
+                if isRoadmapPermissionBlocked {
+                    SdkPermissionDeniedView(
+                        titleKey: "cupthread.permission.roadmap_title",
+                        descriptionKey: "cupthread.permission.roadmap_description",
+                        retryAction: permissionRetryAction
+                    )
+                } else {
+                #if os(tvOS)
+                boardList
+                #elseif os(iOS)
+                if horizontalSizeClass == .compact {
+                    pagedBoard
+                } else {
+                    boardScroll
+                }
+                #else
                 boardScroll
+                #endif
+                }
             }
-            #else
-            boardScroll
+            .navigationTitle(CupThreadStrings.tr("cupthread.roadmap.title"))
+            #if os(iOS) || os(visionOS)
+            .navigationBarTitleDisplayMode(.inline)
             #endif
+            .searchable(text: $searchText, prompt: Text(CupThreadStrings.tr("cupthread.roadmap.search_prompt")))
+            .overlay(alignment: .top) {
+                if let reloadNotice {
+                    InlineNoticeBanner(message: reloadNotice)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
-        }
-        .navigationTitle(CupThreadStrings.tr("cupthread.roadmap.title"))
-        #if os(iOS) || os(visionOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .searchable(text: $searchText, prompt: Text(CupThreadStrings.tr("cupthread.roadmap.search_prompt")))
-        .overlay(alignment: .top) {
-            if let reloadNotice {
-                InlineNoticeBanner(message: reloadNotice)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
-        }
-        .task(id: loadTaskKey) {
-            await resolveAuthenticationAccess()
-            guard !Task.isCancelled else { return }
-            guard isRoadmapPermitted else {
-                settlePermissionDeniedState()
-                return
-            }
-            guard !sentSearchText.isEmpty else {
-                // Plain listing: unrate-limited, so no debounce/throttle.
-                hasEmittedAdmissionNotice = false
-                await client.searchThrottle.resetLastAdmittedKey()
-                await load()
-                return
-            }
-            // Debounce keystrokes: each change restarts this task, cancelling
-            // the previous sleep; the shared throttle spaces query-bearing
-            // fetches below the 30/min per-IP budget and skips duplicates.
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-            // A cancelled wait reaches no verdict (superseded keystroke or
-            // dismissed surface): leave the content and every state flag as
-            // they are.
-            guard let verdict = await client.searchThrottle.admissionVerdict(key: searchThrottleKey) else { return }
-            guard verdict == .admitted else {
-                // Another instance armed the shared duplicate gate for this
-                // key, or an earlier admitted search was superseded before it
-                // rendered. This board has no verdict for the key, so
-                // skipping would leave the search unexecuted; clear the gate
-                // and load (issue #529).
-                if await recoversFromDuplicateSkip(verdict) {
+            .task(id: loadTaskKey) {
+                await resolveAuthenticationAccess()
+                guard !Task.isCancelled else { return }
+                guard isRoadmapPermitted else {
+                    settlePermissionDeniedState()
+                    return
+                }
+                guard !sentSearchText.isEmpty else {
+                    // Plain listing: unrate-limited, so no debounce/throttle.
+                    hasEmittedAdmissionNotice = false
+                    await client.searchThrottle.resetLastAdmittedKey()
                     await load()
                     return
                 }
-                guard let outcome = SearchAdmissionOutcome.outcome(
-                    for: verdict,
-                    hasExistingContent: !groups.isEmpty
-                ) else { return }
-                switch outcome {
-                case .inlineNotice(let message):
-                    if !hasEmittedAdmissionNotice {
-                        reloadNotice = message
-                        hasEmittedAdmissionNotice = true
+                // Debounce keystrokes: each change restarts this task, cancelling
+                // the previous sleep; the shared throttle spaces query-bearing
+                // fetches below the 30/min per-IP budget and skips duplicates.
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                // A cancelled wait reaches no verdict (superseded keystroke or
+                // dismissed surface): leave the content and every state flag as
+                // they are.
+                guard let verdict = await client.searchThrottle.admissionVerdict(key: searchThrottleKey) else { return }
+                guard verdict == .admitted else {
+                    // Another instance armed the shared duplicate gate for this
+                    // key, or an earlier admitted search was superseded before it
+                    // rendered. This board has no verdict for the key, so
+                    // skipping would leave the search unexecuted; clear the gate
+                    // and load (issue #529).
+                    if await recoversFromDuplicateSkip(verdict) {
+                        await load()
+                        return
                     }
-                case .fullScreenError(let message):
-                    // Admission never started a load, so settle the inherited
-                    // first-load flags here — otherwise `isLoading &&
-                    // !hasLoadedOnce` keeps the skeleton up and masks the
-                    // error (issue #418).
-                    loadState.settleAdmissionDenied(message: message)
+                    guard let outcome = SearchAdmissionOutcome.outcome(
+                        for: verdict,
+                        hasExistingContent: !groups.isEmpty
+                    ) else { return }
+                    switch outcome {
+                    case .inlineNotice(let message):
+                        if !hasEmittedAdmissionNotice {
+                            reloadNotice = message
+                            hasEmittedAdmissionNotice = true
+                        }
+                    case .fullScreenError(let message):
+                        // Admission never started a load, so settle the inherited
+                        // first-load flags here — otherwise `isLoading &&
+                        // !hasLoadedOnce` keeps the skeleton up and masks the
+                        // error (issue #418).
+                        loadState.settleAdmissionDenied(message: message)
+                    }
+                    return
                 }
-                return
+                // Admission already recorded this query's fetch slot (CONC-9).
+                await load(alreadyAdmitted: true)
             }
-            // Admission already recorded this query's fetch slot (CONC-9).
-            await load(alreadyAdmitted: true)
-        }
-        .task(id: reloadNotice) {
-            guard reloadNotice != nil else { return }
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
-                reloadNotice = nil
+            .task(id: reloadNotice) {
+                guard reloadNotice != nil else { return }
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    reloadNotice = nil
+                }
             }
         }
-        .sdkSurface(client: client, feature: .roadmap)
+        .onPreferenceChange(SdkSurfaceConfigPreferenceKey.self) { surfaceConfig = $0 }
     }
 
     /// The single source of truth for what the board renders; every layout
@@ -629,5 +626,18 @@ extension RoadmapBoardView {
     @MainActor
     func handleLoadFailureForTesting(_ error: Error) async {
         await handleLoadFailure(error, generation: loadState.loadGeneration)
+    }
+}
+
+private extension RoadmapBoardView {
+    /// The throttle key for a query. The `roadmap|` prefix keeps board
+    /// searches distinct from the feature-request list's keys.
+    func searchThrottleKey(for query: String) -> String {
+        "roadmap|\(query)"
+    }
+
+    /// The throttle key for the query currently in the search field.
+    var searchThrottleKey: String {
+        searchThrottleKey(for: sentSearchText)
     }
 }
