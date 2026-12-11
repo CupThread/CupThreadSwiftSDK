@@ -64,7 +64,11 @@ public final class UserTokenStore: @unchecked Sendable {
         UUID().uuidString.lowercased()
     }
 
-    private static let processLock = NSLock()
+    /// Serializes identity resolution across threads and store instances.
+    /// Internal so the read-only erasure resolution
+    /// (`UserTokenStoreResolution.swift`) synchronizes against the same
+    /// process-wide gate as ``token`` and ``reset()``.
+    static let processLock = NSLock()
 
     /// Process-wide memo of the last ephemeral token served for each backing
     /// store while that store was unreadable or could not confirm a write
@@ -82,29 +86,32 @@ public final class UserTokenStore: @unchecked Sendable {
         return "instance|\(ObjectIdentifier(storage))"
     }
 
-    private let storage: any TokenStorage
-    private let legacyUserDefaults: UserDefaults?
-    private let legacyKey: String?
+    let storage: any TokenStorage
+    let legacyUserDefaults: UserDefaults?
+    let legacyKey: String?
     /// Copy-only inheritance source holding the legacy global identity
     /// (the pre-scoping Keychain item). Scoped stores adopt its value on
     /// their first read but never delete it, so sibling app keys and
     /// ``UserTokenStore/shared`` keep access.
-    private let legacyGlobalStore: (any TokenStorage)?
+    let legacyGlobalStore: (any TokenStorage)?
     /// Flags that this store verifiably holds a persisted identity — either a
     /// confirmed legacy adoption or a confirmed fresh mint — so ``reset()``
     /// is not undone by re-inheriting the (possibly rotated) global identity.
     /// Never committed on an unconfirmed write.
-    private let adoptionDefaults: UserDefaults?
-    private let adoptionFlagKey: String?
+    let adoptionDefaults: UserDefaults?
+    let adoptionFlagKey: String?
     /// Keychain-backed tombstone recording that this store forfeited legacy
     /// adoption (written by a confirmed ``reset()``, issue #648). Unlike the
     /// `UserDefaults` flag it survives app uninstall/reinstall on iOS,
     /// visionOS, and tvOS — the same lifetime as ``legacyGlobalStore``'s
     /// item — so an erased identity cannot be re-adopted after a reinstall.
-    private let legacyAdoptionForfeitStore: (any TokenStorage)?
+    /// Internal so the read-only erasure probe
+    /// (`UserTokenStoreResolution.swift`) applies the same tombstone verdict
+    /// as ``token``.
+    let legacyAdoptionForfeitStore: (any TokenStorage)?
     /// Only the store that owns the global identity (`.shared`) deletes the
     /// legacy plaintext; scoped stores copy so sibling app keys can inherit.
-    private let ownsLegacyPlaintext: Bool
+    let ownsLegacyPlaintext: Bool
     /// Key under which this store memoizes its ephemeral fallback token in
     /// the process-wide ``ephemeralTokens`` table (issue #567).
     private let ephemeralMemoKey: String
@@ -378,35 +385,18 @@ public final class UserTokenStore: @unchecked Sendable {
         case notFound
     }
 
-    /// The adoption verdict imposed by the Keychain forfeit tombstone
-    /// (issue #648), or `nil` when no tombstone backs this store or it
-    /// verifiably holds none. A tombstone's presence forfeits adoption
-    /// outright; an unreadable tombstone cannot prove the forfeiture did not
-    /// happen, so adoption is suspended for this read rather than risking the
-    /// resurrection of an erased, server-revoked identity (same reasoning as
-    /// SEC-7).
-    private func adoptionForfeitResult() -> LegacyAdoptionResult? {
-        guard let legacyAdoptionForfeitStore else { return nil }
-        switch legacyAdoptionForfeitStore.loadResult() {
-        case .found:
-            return .notFound
-        case .inaccessible:
-            return .inaccessible
-        case .notFound:
-            return nil
-        }
-    }
-
     /// Copies the legacy global identity into this store exactly once.
     ///
     /// Scoped stores check the Keychain-held global identity first (the
     /// authoritative location since the plaintext-to-Keychain migration),
-    /// then the pre-Keychain `UserDefaults` plaintext. The adoption flag's
-    /// invariant is "a legacy identity was successfully persisted into this
-    /// store", not "an adoption attempt was made": the flag is committed only
-    /// after ``TokenStorage/saveConfirmed(_:)`` confirms the write, so a
-    /// transiently inaccessible Keychain keeps adoption retryable instead of
-    /// permanently rotating the identity.
+    /// then the pre-Keychain `UserDefaults` plaintext; both gates live in
+    /// ``probeLegacyIdentity()``, which the read-only erasure resolution
+    /// shares so every consumer answers from the same source of truth. The
+    /// adoption flag's invariant is "a legacy identity was successfully
+    /// persisted into this store", not "an adoption attempt was made": the
+    /// flag is committed only after ``TokenStorage/saveConfirmed(_:)``
+    /// confirms the write, so a transiently inaccessible Keychain keeps
+    /// adoption retryable instead of permanently rotating the identity.
     ///
     /// A confirmed ``reset()`` supersedes both checks: its Keychain forfeit
     /// tombstone (issue #648) ends adoption for this store permanently, even
@@ -419,45 +409,21 @@ public final class UserTokenStore: @unchecked Sendable {
     /// fails, which preserves the one-shot guarantee against *successful*
     /// adoption.
     private func adoptLegacyIdentityOnce() -> LegacyAdoptionResult {
-        if let result = adoptionForfeitResult() {
-            return result
-        }
-
-        if let adoptionDefaults, let adoptionFlagKey,
-           adoptionDefaults.bool(forKey: adoptionFlagKey) {
+        switch probeLegacyIdentity() {
+        case .none, .adoptionCompleted:
             return .notFound
-        }
-
-        if let legacyGlobalStore {
-            switch legacyGlobalStore.loadResult() {
-            case .found(let inherited) where !inherited.isEmpty:
-                guard storage.saveConfirmed(inherited) else {
-                    return .adopted(inherited)
-                }
-                markAdoptionComplete()
-                return .adopted(inherited)
-            case .inaccessible:
-                return .inaccessible
-            case .found, .notFound:
-                break
-            }
-        }
-
-        if let legacyUserDefaults,
-           let legacyKey,
-           let inherited = legacyUserDefaults.string(forKey: legacyKey),
-           !inherited.isEmpty {
+        case .inaccessible:
+            return .inaccessible
+        case .adoptable(let inherited):
             guard storage.saveConfirmed(inherited) else {
                 return .adopted(inherited)
             }
-            if ownsLegacyPlaintext {
+            if ownsLegacyPlaintext, let legacyUserDefaults, let legacyKey {
                 legacyUserDefaults.removeObject(forKey: legacyKey)
             }
             markAdoptionComplete()
             return .adopted(inherited)
         }
-
-        return .notFound
     }
 
     /// Drops the memoized ephemeral token — the store now verifiably holds a
@@ -490,6 +456,33 @@ public final class UserTokenStore: @unchecked Sendable {
         }
         guard let legacyAdoptionForfeitStore else { return true }
         return legacyAdoptionForfeitStore.saveConfirmed(Self.legacyForfeitMarker)
+    }
+
+    /// Forfeits legacy adoption after a server-confirmed erasure addressed
+    /// an adoptable legacy identity (issue #656, integrated with #648).
+    ///
+    /// The erasure resolution is read-only, so a first-touch erasure of an
+    /// adoptable legacy identity never performed the adoption that would
+    /// have committed the adoption flag. ``reset()`` alone cannot be relied
+    /// on to close that gap: it runs its forfeit only after the scoped
+    /// deletion confirms, so an unconfirmed delete (locked Keychain) would
+    /// leave the erased, server-revoked legacy identity adoptable and the
+    /// next ``token`` read would resurrect it. The server has already
+    /// confirmed the erasure by the time this runs, so the forfeit — the
+    /// adoption flag, the cross-reinstall tombstone, and any legacy
+    /// plaintext this store owns — is committed independently of that
+    /// delete. The global legacy item itself stays intact for sibling app
+    /// keys and ``UserTokenStore/shared``.
+    ///
+    /// - Returns: `true` when the forfeit is durable (see
+    ///   ``forfeitLegacyAdoption()``); `false` leaves the local cleanup
+    ///   pending so the caller retries.
+    @discardableResult
+    func forfeitLegacyAdoptionAfterErasure() -> Bool {
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
+        removeLegacyPlaintextIfOwned()
+        return forfeitLegacyAdoption()
     }
 
     private func removeLegacyPlaintextIfOwned() {

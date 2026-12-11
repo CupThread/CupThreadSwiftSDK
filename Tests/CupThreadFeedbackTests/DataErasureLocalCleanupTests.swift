@@ -39,6 +39,9 @@ struct DataErasureLocalCleanupTests {
 
         let isolated = makeIsolatedTokenStore()
         defer { isolated.cleanup() }
+        // Seed the identity first: eraseMyData(store:) no longer mints one
+        // as a side effect (issue #656).
+        _ = isolated.store.token
         let cleanup = makeIsolatedCleanupState()
         defer { cleanup.cleanup() }
 
@@ -77,6 +80,9 @@ struct DataErasureLocalCleanupTests {
 
         let isolated = makeIsolatedTokenStore()
         defer { isolated.cleanup() }
+        // Seed the identity first: eraseMyData(store:) no longer mints one
+        // as a side effect (issue #656).
+        _ = isolated.store.token
         let cleanup = makeIsolatedCleanupState()
         defer { cleanup.cleanup() }
 

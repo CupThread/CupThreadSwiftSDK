@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import CupThreadFeedback
 
@@ -48,6 +49,7 @@ struct ErrorDescriptionLocalizationTests {
         "cupthread.error.email_not_verified",
         "cupthread.error.reserved_plan_value",
         "cupthread.error.attribute_not_clearable",
+        "cupthread.error.identity_storage_inaccessible",
         "cupthread.error.attribute_invalid",
         "cupthread.error.email_invalid",
         "cupthread.error.too_many_attachments",
@@ -110,6 +112,10 @@ struct ErrorDescriptionLocalizationTests {
         assertResolvesThroughCatalog(.emailNotVerified(message: nil, requestId: nil), "cupthread.error.email_not_verified")
         assertResolvesThroughCatalog(.reservedPlanValue(message: nil, requestId: nil), "cupthread.error.reserved_plan_value")
         assertResolvesThroughCatalog(.attributeNotClearable(attribute: "isPaying"), "cupthread.error.attribute_not_clearable")
+        assertResolvesThroughCatalog(
+            .identityStorageInaccessible(status: errSecInteractionNotAllowed),
+            "cupthread.error.identity_storage_inaccessible"
+        )
         assertResolvesThroughCatalog(
             .invalidAttributeValue(attribute: "mrr", message: nil, requestId: nil),
             "cupthread.error.attribute_invalid"

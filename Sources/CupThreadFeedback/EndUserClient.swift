@@ -206,6 +206,27 @@ extension FeedbackClient {
     /// transient Keychain failure cannot leave the identity or the subscriber
     /// email stranded on the device (SEC-29).
     ///
+    /// The identity is resolved read-only before anything is sent (issue
+    /// #656): when the Keychain cannot be read, the call throws
+    /// ``FeedbackClientError/identityStorageInaccessible(status:)`` instead
+    /// of erasing a freshly minted token the server has never seen — which
+    /// would silently report a success that erased nothing, or destroy an
+    /// unreadable stored identity during cleanup whose server data can then
+    /// never be erased. When the store holds no identity at all, nothing is
+    /// minted: a signed-in session still dispatches the erasure (the bearer
+    /// token covers the identity-linked rows), otherwise the call returns
+    /// `erased: false` without a network round trip. A store whose legacy
+    /// adoption was already forfeited (issue #648) counts as holding no
+    /// identity: the global legacy token was erased and is never addressed
+    /// again.
+    ///
+    /// When the resolved identity is an *adoptable* legacy identity — an
+    /// upgraded install erasing before its first ``UserTokenStore/token``
+    /// read — a successful erasure also forfeits legacy adoption for that
+    /// store (issue #648). The read-only resolution performed no adoption, so
+    /// nothing else would flag the store; without the forfeit the next read
+    /// re-adopts the erased, server-revoked token and replays it.
+    ///
     /// Like ``eraseMyData(userToken:)``, a resolved authentication-provider
     /// token is presented as `Authorization: Bearer …`, so for a signed-in
     /// user erasure covers every profile linked to their identity in this
@@ -216,7 +237,9 @@ extension FeedbackClient {
     /// - Returns: Whether a profile was erased, plus
     ///   ``DataErasureResult/localCleanupPending`` when the on-device cleanup
     ///   still needs a retry.
-    /// - Throws: Same errors as ``eraseMyData(userToken:)``.
+    /// - Throws: Same errors as ``eraseMyData(userToken:)``, plus
+    ///   ``FeedbackClientError/identityStorageInaccessible(status:)`` when
+    ///   the stored identity cannot be read.
     public func eraseMyData(store: UserTokenStore) async throws -> DataErasureResult {
         try await eraseMyData(
             store: store,
@@ -235,16 +258,152 @@ extension FeedbackClient {
         subscriptionStore: ChangelogSubscriptionStore?,
         cleanupState: DataErasureCleanupState? = nil
     ) async throws -> DataErasureResult {
-        let result = try await eraseMyData(userToken: store.token)
-        // A previous call may have failed to confirm local cleanup (locked
-        // Keychain); its marker forces the idempotent `erased: false` replay
-        // to retry the cleanup instead of skipping it (#496).
-        guard result.erased || (cleanupState?.isPending ?? false) else {
-            return result
+        // Resolve the identity the erasure addresses read-only (issue #656):
+        // reading through `store.token` would mint and serve a fresh
+        // ephemeral UUID whenever the Keychain cannot be read, and erasing
+        // that token either silently reports a success that erased nothing
+        // (the anonymous row 404s) or, worse, lets the follow-up
+        // `store.reset()` destroy a stored-but-unreadable identity whose
+        // server data can then never be erased.
+        switch store.storedIdentityForErasure() {
+        case .inaccessible(let status):
+            throw FeedbackClientError.identityStorageInaccessible(status: status)
+
+        case .notFound:
+            return try await eraseWithNoStoredIdentity(
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState
+            )
+
+        case .found(let identityToken):
+            let result = try await eraseMyData(userToken: identityToken)
+            // A previous call may have failed to confirm local cleanup (locked
+            // Keychain); its marker forces the idempotent `erased: false` replay
+            // to retry the cleanup instead of skipping it (#496).
+            guard result.erased || (cleanupState?.isPending ?? false) else {
+                return result
+            }
+            return finishErasureLocalCleanup(
+                result,
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState,
+                resetIdentity: true
+            )
+
+        case .adoptableLegacy(let identityToken):
+            let result = try await eraseMyData(userToken: identityToken)
+            guard result.erased || (cleanupState?.isPending ?? false) else {
+                return result
+            }
+            // The read-only resolution performed no adoption, so nothing has
+            // flagged this store as done with the legacy identity yet. The
+            // server just confirmed the erasure and revoked that token, so
+            // forfeit adoption before the local reset (issue #656 with #648):
+            // otherwise the next `token` read re-adopts the erased identity
+            // and replays a server-revoked token. The forfeit is committed
+            // even when the scoped deletion cannot be confirmed, and both
+            // outcomes still feed `localCleanupPending` so an unconfirmed
+            // step is retried.
+            let forfeited = store.forfeitLegacyAdoptionAfterErasure()
+            return finishErasureLocalCleanup(
+                result,
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState,
+                resetIdentity: true,
+                adoptionForfeited: forfeited
+            )
         }
-        let identityReset = store.reset()
+    }
+
+    /// The `.notFound` half of ``eraseMyData(store:subscriptionStore:cleanupState:)``:
+    /// no identity is stored, so nothing may be minted, and the local cleanup
+    /// never deletes an identity.
+    ///
+    /// A previous call may have confirmed the server erasure but failed the
+    /// local cleanup (SEC-29). Its marker is an outstanding obligation — the
+    /// forfeit tombstone retry and the subscription clear — and must be
+    /// settled before the marker can be cleared. The identity deletion is
+    /// deliberately not part of it: the authentication await below can span a
+    /// concurrent `token` read that mints and persists a new identity, and
+    /// that identity was never addressed by this erasure, so deleting it would
+    /// orphan its server-side data with no local identity left to erase it.
+    private func eraseWithNoStoredIdentity(
+        store: UserTokenStore,
+        subscriptionStore: ChangelogSubscriptionStore?,
+        cleanupState: DataErasureCleanupState?
+    ) async throws -> DataErasureResult {
+        if await resolveAuthenticatedAccess() {
+            // Signed in with no stored anonymous identity: the bearer token
+            // lets the server cover the identity-linked rows. A fresh
+            // ephemeral UUID addresses nothing on this device, is never
+            // persisted, and is never served again — nothing is minted into
+            // the store (issue #656).
+            let ephemeral = UUID().uuidString.lowercased()
+            let result = try await eraseMyData(userToken: ephemeral)
+            // Read the marker only now, after the last await: an overlapping
+            // erasure can record (or settle) it while this call waits, and a
+            // snapshot taken before the await would either clear a marker it
+            // never retried or drop a subscription recorded in the meantime.
+            let pendingCleanup = cleanupState?.isPending ?? false
+            guard result.erased || pendingCleanup else {
+                return result
+            }
+            return finishErasureLocalCleanup(
+                result,
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState,
+                resetIdentity: false,
+                adoptionForfeited: pendingCleanup
+                    ? store.forfeitLegacyAdoptionAfterErasure()
+                    : true
+            )
+        }
+        // Same rule on the unsigned path, which has no await of its own but
+        // follows the provider await above.
+        guard cleanupState?.isPending ?? false else {
+            // No stored identity, no linked session, no outstanding cleanup:
+            // there is nothing to erase and nothing to mint.
+            return DataErasureResult(erased: false, endUserId: nil)
+        }
+        // No session and nothing to send, but the marker still owes the
+        // forfeit retry and the subscription clear.
+        return finishErasureLocalCleanup(
+            DataErasureResult(erased: false, endUserId: nil),
+            store: store,
+            subscriptionStore: subscriptionStore,
+            cleanupState: cleanupState,
+            resetIdentity: false,
+            adoptionForfeited: store.forfeitLegacyAdoptionAfterErasure()
+        )
+    }
+
+    /// Confirms the local side of a completed erasure round trip: drops the
+    /// store's identity (unless the round trip never addressed a stored
+    /// identity) and the remembered subscription email, and reports whether
+    /// either deletion — or, for an adoptable legacy identity, the legacy
+    /// adoption forfeit — went unconfirmed (SEC-29).
+    private func finishErasureLocalCleanup(
+        _ result: DataErasureResult,
+        store: UserTokenStore,
+        subscriptionStore: ChangelogSubscriptionStore?,
+        cleanupState: DataErasureCleanupState?,
+        resetIdentity: Bool,
+        adoptionForfeited: Bool = true
+    ) -> DataErasureResult {
+        let identityReset = resetIdentity ? store.reset() : true
         let subscriptionCleared = subscriptionStore?.clear() ?? true
-        let cleanupPending = !(identityReset && subscriptionCleared)
+        // A confirmed reset already forfeits legacy adoption durably
+        // (``UserTokenStore/reset()`` writes the same flag and tombstone), so
+        // it satisfies the forfeit obligation even when the explicit
+        // post-erasure forfeit could not confirm. A skipped reset proves
+        // nothing — `identityReset` is a placeholder `true` there — so the
+        // forfeit must have been confirmed on its own.
+        let forfeitDurable = adoptionForfeited || (resetIdentity && identityReset)
+        let cleanupPending = !(identityReset && subscriptionCleared && forfeitDurable)
         cleanupState?.setPending(cleanupPending)
         return DataErasureResult(
             erased: result.erased,

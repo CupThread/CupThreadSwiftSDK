@@ -159,6 +159,9 @@ struct EndUserClientTests {
 
         let isolated = makeIsolatedTokenStore()
         defer { isolated.cleanup() }
+        // Seed the identity first: eraseMyData(store:) no longer mints one
+        // as a side effect (issue #656).
+        _ = isolated.store.token
 
         let client = makeClient(baseURL: URL(string: "https://\(Self.apiHost)")!, tokenStore: isolated.store)
         let result = try await client.eraseMyData(store: isolated.store, subscriptionStore: subscription.store)
@@ -212,6 +215,9 @@ struct EndUserClientTests {
 
         let isolated = makeIsolatedTokenStore(appKey: appKey)
         defer { isolated.cleanup() }
+        // Seed the identity first: eraseMyData(store:) no longer mints one
+        // as a side effect (issue #656).
+        _ = isolated.store.token
 
         let client = makeClient(baseURL: URL(string: "https://\(Self.apiHost)")!, appKey: appKey, tokenStore: isolated.store)
         let result = try await client.eraseMyData(store: isolated.store)
