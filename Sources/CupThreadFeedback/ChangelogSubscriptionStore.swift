@@ -131,7 +131,19 @@ final class ChangelogSubscriptionStore: @unchecked Sendable {
     private let storage: any ChangelogSubscriptionStorage
     private let legacyUserDefaults: UserDefaults?
 
-    private let lock = NSLock()
+    /// Serializes every Keychain, legacy-`UserDefaults`, and process-wide
+    /// ``cache`` transition across **all** instances (issue #660).
+    ///
+    /// Production call sites construct ephemeral
+    /// `ChangelogSubscriptionStore(appKey:)` values on every read
+    /// (`WhatsNewView`, `ChangelogSubscribeView`, `eraseMyData(store:)`), and
+    /// they all target the same Keychain item, `UserDefaults` key, and static
+    /// cache. An instance-scoped lock leaves those instances racing: an
+    /// erase's `clear()` can interleave with a concurrent read that
+    /// re-persists the erased email, and `SecItemAdd`/`SecItemUpdate` writes
+    /// can be dropped. The lock is process-wide for the same reason
+    /// `UserTokenStore.processLock` is.
+    private static let processLock = NSLock()
 
     var userDefaults: UserDefaults {
         legacyUserDefaults ?? .standard
@@ -208,8 +220,8 @@ final class ChangelogSubscriptionStore: @unchecked Sendable {
     /// The remembered subscription with its double-opt-in phase, or `nil`
     /// when nothing is recorded.
     func subscriptionRecord() -> ChangelogSubscriptionRecord? {
-        lock.lock()
-        defer { lock.unlock() }
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
 
         switch storage.loadResult() {
         case .found(let existing) where !existing.isEmpty:
@@ -275,8 +287,8 @@ final class ChangelogSubscriptionStore: @unchecked Sendable {
               let serialized = String(data: data, encoding: .utf8) else {
             return
         }
-        lock.lock()
-        defer { lock.unlock() }
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
         guard storage.saveConfirmed(serialized) else {
             return
         }
@@ -292,8 +304,8 @@ final class ChangelogSubscriptionStore: @unchecked Sendable {
     /// the record readable and retryable instead of pretending it is gone.
     @discardableResult
     func clear() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
         guard storage.deleteConfirmed() else { return false }
         updateMemoryCache(with: nil)
         removeLegacyPlaintext()
