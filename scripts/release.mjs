@@ -825,6 +825,21 @@ function frameworkInfoPlist(version, slice) {
 `;
 }
 
+/// Where a slice's privacy manifest lives inside its assembled framework
+/// bundle.
+///
+/// Versioned (deep) macOS bundles keep every resource under
+/// `Versions/A/Resources/`, reachable through the top-level
+/// `Resources -> Versions/Current/Resources` symlink; shallow bundles
+/// (iOS, tvOS, visionOS) keep the manifest at the framework root. Xcode 15+
+/// aggregation and App Store validation only look in those locations, so a
+/// manifest directly under `Versions/A/` is invisible to them (issue #659).
+export function staticFrameworkPrivacyManifestPath(framework, { versioned = false } = {}) {
+  return versioned
+    ? path.join(framework, "Versions", "A", "Resources", PRIVACY_MANIFEST_NAME)
+    : path.join(framework, PRIVACY_MANIFEST_NAME);
+}
+
 function stageStaticFramework(slice, archiveDir, derivedData, work, version) {
   const fw = path.join(work, "static", slice.name, "CupThreadFeedback.framework");
   const isMacOS = slice.name === "macos";
@@ -845,7 +860,10 @@ function stageStaticFramework(slice, archiveDir, derivedData, work, version) {
   run("libtool", ["-static", "-o", path.join(binaryDir, "CupThreadFeedback"), object]);
   run("cp", [findGeneratedHeader(derivedData, slice.name), path.join(binaryDir, "Headers")]);
   run("cp", ["-R", findSwiftmodule(derivedData, slice.name), path.join(binaryDir, "Modules", "CupThreadFeedback.swiftmodule")]);
-  run("cp", [PRIVACY_MANIFEST_SOURCE, path.join(binaryDir, PRIVACY_MANIFEST_NAME)]);
+  run("cp", [
+    PRIVACY_MANIFEST_SOURCE,
+    staticFrameworkPrivacyManifestPath(fw, { versioned: isMacOS })
+  ]);
 
   if (isMacOS) {
     run("ln", ["-sfn", "A", path.join(fw, "Versions", "Current")]);
@@ -871,9 +889,10 @@ function verifyStaticBinary(framework, expectedArchs) {
   }
 }
 
-// The privacy manifest must sit at the framework bundle root so Xcode 15+
-// aggregates the SDK's required-reason API and collected-data declarations
-// into host apps. Reasons are read from the parsed plist, not the XML text:
+// The privacy manifest must sit where Xcode 15+ aggregation looks for it —
+// the framework bundle root for shallow slices, Versions/A/Resources/ for the
+// versioned macOS bundle (issue #659) — so it aggregates the SDK's
+// required-reason API and collected-data declarations into host apps. Reasons are read from the parsed plist, not the XML text:
 // the manifest's comments mention them too.
 const REQUIRED_REASON_API_REASONS = {
   NSPrivacyAccessedAPICategoryUserDefaults: ["CA92.1"],
@@ -882,10 +901,23 @@ const REQUIRED_REASON_API_REASONS = {
 
 function verifyPrivacyManifest(framework, label) {
   const versioned = path.join(framework, "Versions", "A");
-  const base = existsSync(versioned) ? versioned : framework;
-  const manifest = path.join(base, PRIVACY_MANIFEST_NAME);
+  const isVersioned = existsSync(versioned);
+  const manifest = staticFrameworkPrivacyManifestPath(framework, { versioned: isVersioned });
   if (!existsSync(manifest)) {
-    throw new Error(`${label} is missing ${PRIVACY_MANIFEST_NAME} at the framework root — host apps would be left to declare the SDK's required-reason API usage by hand`);
+    const expected = isVersioned ? "Versions/A/Resources/" : "the framework root";
+    throw new Error(`${label} is missing ${PRIVACY_MANIFEST_NAME} under ${expected} — host apps would be left to declare the SDK's required-reason API usage by hand`);
+  }
+  if (isVersioned) {
+    // The versioned layout must stay conformant: the manifest is reachable
+    // through the top-level Resources symlink, and no stray copy sits
+    // directly under Versions/A where codesign rejects unexpected files and
+    // Xcode never looks (issue #659).
+    if (!existsSync(path.join(framework, "Resources", PRIVACY_MANIFEST_NAME))) {
+      throw new Error(`${label} ${PRIVACY_MANIFEST_NAME} is not reachable through the framework's top-level Resources symlink`);
+    }
+    if (existsSync(path.join(versioned, PRIVACY_MANIFEST_NAME))) {
+      throw new Error(`${label} ${PRIVACY_MANIFEST_NAME} must not sit directly under Versions/A — move it to Versions/A/Resources/`);
+    }
   }
 
   let parsed;

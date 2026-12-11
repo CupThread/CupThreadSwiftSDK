@@ -143,6 +143,48 @@ struct ReleasePreflightTests {
         #expect(output.trimmingCharacters(in: .whitespacesAndNewlines) == #"{"ok":true}"#, "unexpected helper result: \(output)")
     }
 
+    /// Issue #659: the privacy manifest must land where Xcode 15+
+    /// aggregation looks — `Versions/A/Resources/` for the versioned macOS
+    /// bundle, the framework root for shallow slices.
+    @Test func staticFrameworkPrivacyManifestPathMatchesBundleLayout() throws {
+        let output = try evaluateJS("""
+        import { pathToFileURL } from 'node:url';
+        const m = await import(pathToFileURL(process.env.RELEASE_SCRIPT_PATH));
+        console.log(JSON.stringify({
+            versioned: m.staticFrameworkPrivacyManifestPath('/fw', { versioned: true }),
+            shallow: m.staticFrameworkPrivacyManifestPath('/fw'),
+            shallowExplicit: m.staticFrameworkPrivacyManifestPath('/fw', { versioned: false })
+        }));
+        """)
+        struct Layouts: Decodable {
+            let versioned: String
+            let shallow: String
+            let shallowExplicit: String
+        }
+        let layouts = try #require(
+            try? JSONDecoder().decode(Layouts.self, from: Data(output.utf8)),
+            "expected a JSON layout payload, got: \(output)"
+        )
+        #expect(layouts.versioned == "/fw/Versions/A/Resources/PrivacyInfo.xcprivacy")
+        #expect(layouts.shallow == "/fw/PrivacyInfo.xcprivacy")
+        #expect(layouts.shallowExplicit == "/fw/PrivacyInfo.xcprivacy")
+
+        // The staging and verification paths must both go through the helper,
+        // and verification must reject a stray copy under Versions/A.
+        let script = try String(
+            contentsOf: Self.repoRoot().appendingPathComponent("scripts/release.mjs"),
+            encoding: .utf8
+        )
+        #expect(
+            script.contains("staticFrameworkPrivacyManifestPath(fw, { versioned: isMacOS })"),
+            "stageStaticFramework must place the manifest at the version-appropriate path"
+        )
+        #expect(
+            script.contains("must not sit directly under Versions/A"),
+            "verification must reject a stray manifest under Versions/A"
+        )
+    }
+
     @Test func readinessDecisionsCoverPreflightAndRerunStates() throws {
         let output = try evaluateJS(Self.scenarioScript)
         let results = try #require(decodeBatch(output), "expected a JSON batch, got: \(output)")
