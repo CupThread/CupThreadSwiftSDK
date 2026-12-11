@@ -98,6 +98,36 @@ struct SdkSurfaceConfigBridgingTests {
         #endif
     }
 
+    @Test func everyPublicSurfaceMirrorsTheResolvedConfigFromThePreferenceKey() {
+        let client = makeClient()
+        let token = "11111111-2222-4333-8444-555555555555"
+
+        // The container publishing the preference (proven by the hosting
+        // probe above) is only half the fix: each surface must also
+        // subscribe to it. The probe re-implements that wiring by hand, so
+        // it cannot catch a deleted `.onPreferenceChange` mirror line in a
+        // real surface — which would restore the exact #646 bug (the
+        // surface's own `activeConfig` stuck at `nil` standalone, every
+        // gate failing open) with the other tests still green. Assert the
+        // preference-action modifier on each real surface's body instead.
+        #expect(
+            viewTreeContainsPreferenceMirror(FeedbackComposerView(client: client).body),
+            "FeedbackComposerView must mirror SdkSurfaceConfigPreferenceKey into its own body state"
+        )
+        #expect(
+            viewTreeContainsPreferenceMirror(FeatureRequestsView(client: client, userToken: token).body),
+            "FeatureRequestsView must mirror SdkSurfaceConfigPreferenceKey into its own body state"
+        )
+        #expect(
+            viewTreeContainsPreferenceMirror(RoadmapBoardView(client: client, userToken: token).body),
+            "RoadmapBoardView must mirror SdkSurfaceConfigPreferenceKey into its own body state"
+        )
+        #expect(
+            viewTreeContainsPreferenceMirror(WhatsNewView(client: client, userToken: token).body),
+            "WhatsNewView must mirror SdkSurfaceConfigPreferenceKey into its own body state"
+        )
+    }
+
     @Test func everyPublicSurfaceWrapsItsBodyInTheSurfaceContainer() {
         let client = makeClient()
         let token = "11111111-2222-4333-8444-555555555555"
@@ -120,9 +150,12 @@ final class SurfaceProbe {
     var inheritedEnvironmentConfig: PublicAppConfig?
 }
 
-/// Mirrors the production surface wiring: the gate wraps the content and the
-/// surface's own body state receives the resolved config through the
-/// preference key.
+/// Exercises only the publishing half of the production wiring: the gate
+/// wraps the content and a subscribing outer body receives the resolved
+/// config through the preference key. That each real surface subscribes is
+/// asserted structurally by
+/// `everyPublicSurfaceMirrorsTheResolvedConfigFromThePreferenceKey` — this
+/// hand-written probe cannot prove that half.
 private struct BridgedSurfaceProbe: View {
     let client: FeedbackClient
     let probe: SurfaceProbe
@@ -161,5 +194,23 @@ func viewTreeContainsTypeName(_ node: Any, prefix: String) -> Bool {
     }
     return Mirror(reflecting: node).children.contains { child in
         viewTreeContainsTypeName(child.value, prefix: prefix)
+    }
+}
+
+/// Whether the reflected tree contains an `.onPreferenceChange` modifier for
+/// the named preference key. SwiftUI surfaces that modifier in the reflected
+/// value tree as `_PreferenceActionModifier<KeyType>`; matching on the node
+/// itself (not an ancestor's generic description, which would also contain
+/// the nested modifier's type) keeps the check pointed at the modifier.
+func viewTreeContainsPreferenceMirror(
+    _ node: Any,
+    keyTypeName: String = "SdkSurfaceConfigPreferenceKey"
+) -> Bool {
+    let description = String(describing: type(of: node))
+    if description.hasPrefix("_PreferenceActionModifier<"), description.contains(keyTypeName) {
+        return true
+    }
+    return Mirror(reflecting: node).children.contains { child in
+        viewTreeContainsPreferenceMirror(child.value, keyTypeName: keyTypeName)
     }
 }
