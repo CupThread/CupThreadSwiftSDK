@@ -7,11 +7,15 @@ import Security
 /// ephemeral memo: the caller decides what to do when no real identity can
 /// be resolved instead of silently erasing a token the server has never seen.
 enum StoredIdentityState: Sendable, Equatable {
-    /// A stored identity to erase — either the store's persisted token or an
-    /// adoptable legacy identity a first ``UserTokenStore/token`` read would
-    /// adopt (an adoption is not performed here; the erasure dispatch
-    /// addresses the same server profile either way).
+    /// The store's persisted token, to erase.
     case found(String)
+    /// An adoptable legacy identity a first ``UserTokenStore/token`` read
+    /// would adopt, to erase. Distinguished from ``found(_:)`` because the
+    /// read-only resolution performed no adoption: after a successful
+    /// server erasure the caller must forfeit legacy adoption (see
+    /// ``UserTokenStore/forfeitLegacyAdoptionAfterErasure()``) or the next
+    /// ``token`` read would resurrect the erased, server-revoked identity.
+    case adoptableLegacy(String)
     /// No identity exists anywhere the store can resolve — nothing to mint,
     /// nothing to send.
     case notFound
@@ -49,8 +53,10 @@ extension UserTokenStore {
     /// instead of minting (SEC-7). Legacy adoption sources are consulted
     /// read-only — an upgrade install whose first ``token`` read would adopt
     /// the global legacy identity erases that same identity here — and an
-    /// unreadable source reports inaccessible rather than guessing. No read
-    /// on this path mints, persists, or tombstones anything.
+    /// unreadable source reports inaccessible rather than guessing. A store
+    /// whose legacy adoption was forfeited (issue #648) reports `notFound`:
+    /// the legacy identity is already erased and must never be addressed
+    /// again. No read on this path mints, persists, or tombstones anything.
     ///
     /// Synchronized against the same process-wide lock as ``token`` and
     /// ``reset()`` so a concurrent erasure cannot interleave with an
@@ -72,7 +78,7 @@ extension UserTokenStore {
 
         switch probeLegacyIdentity() {
         case .adoptable(let inherited):
-            return .found(inherited)
+            return .adoptableLegacy(inherited)
         case .inaccessible(let status):
             return .inaccessible(status)
         case .none, .adoptionCompleted:

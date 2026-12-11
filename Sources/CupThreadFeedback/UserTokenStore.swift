@@ -458,6 +458,33 @@ public final class UserTokenStore: @unchecked Sendable {
         return legacyAdoptionForfeitStore.saveConfirmed(Self.legacyForfeitMarker)
     }
 
+    /// Forfeits legacy adoption after a server-confirmed erasure addressed
+    /// an adoptable legacy identity (issue #656, integrated with #648).
+    ///
+    /// The erasure resolution is read-only, so a first-touch erasure of an
+    /// adoptable legacy identity never performed the adoption that would
+    /// have committed the adoption flag. ``reset()`` alone cannot be relied
+    /// on to close that gap: it runs its forfeit only after the scoped
+    /// deletion confirms, so an unconfirmed delete (locked Keychain) would
+    /// leave the erased, server-revoked legacy identity adoptable and the
+    /// next ``token`` read would resurrect it. The server has already
+    /// confirmed the erasure by the time this runs, so the forfeit — the
+    /// adoption flag, the cross-reinstall tombstone, and any legacy
+    /// plaintext this store owns — is committed independently of that
+    /// delete. The global legacy item itself stays intact for sibling app
+    /// keys and ``UserTokenStore/shared``.
+    ///
+    /// - Returns: `true` when the forfeit is durable (see
+    ///   ``forfeitLegacyAdoption()``); `false` leaves the local cleanup
+    ///   pending so the caller retries.
+    @discardableResult
+    func forfeitLegacyAdoptionAfterErasure() -> Bool {
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
+        removeLegacyPlaintextIfOwned()
+        return forfeitLegacyAdoption()
+    }
+
     private func removeLegacyPlaintextIfOwned() {
         guard ownsLegacyPlaintext, let legacyUserDefaults, let legacyKey else { return }
         legacyUserDefaults.removeObject(forKey: legacyKey)

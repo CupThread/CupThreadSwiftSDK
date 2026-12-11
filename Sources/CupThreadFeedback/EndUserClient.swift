@@ -215,7 +215,17 @@ extension FeedbackClient {
     /// never be erased. When the store holds no identity at all, nothing is
     /// minted: a signed-in session still dispatches the erasure (the bearer
     /// token covers the identity-linked rows), otherwise the call returns
-    /// `erased: false` without a network round trip.
+    /// `erased: false` without a network round trip. A store whose legacy
+    /// adoption was already forfeited (issue #648) counts as holding no
+    /// identity: the global legacy token was erased and is never addressed
+    /// again.
+    ///
+    /// When the resolved identity is an *adoptable* legacy identity — an
+    /// upgraded install erasing before its first ``UserTokenStore/token``
+    /// read — a successful erasure also forfeits legacy adoption for that
+    /// store (issue #648). The read-only resolution performed no adoption, so
+    /// nothing else would flag the store; without the forfeit the next read
+    /// re-adopts the erased, server-revoked token and replays it.
     ///
     /// Like ``eraseMyData(userToken:)``, a resolved authentication-provider
     /// token is presented as `Authorization: Bearer …`, so for a signed-in
@@ -310,23 +320,49 @@ extension FeedbackClient {
                 cleanupState: cleanupState,
                 resetIdentity: true
             )
+
+        case .adoptableLegacy(let identityToken):
+            let result = try await eraseMyData(userToken: identityToken)
+            guard result.erased || (cleanupState?.isPending ?? false) else {
+                return result
+            }
+            // The read-only resolution performed no adoption, so nothing has
+            // flagged this store as done with the legacy identity yet. The
+            // server just confirmed the erasure and revoked that token, so
+            // forfeit adoption before the local reset (issue #656 with #648):
+            // otherwise the next `token` read re-adopts the erased identity
+            // and replays a server-revoked token. The forfeit is committed
+            // even when the scoped deletion cannot be confirmed, and both
+            // outcomes still feed `localCleanupPending` so an unconfirmed
+            // step is retried.
+            let forfeited = store.forfeitLegacyAdoptionAfterErasure()
+            return finishErasureLocalCleanup(
+                result,
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState,
+                resetIdentity: true,
+                adoptionForfeited: forfeited
+            )
         }
     }
 
     /// Confirms the local side of a completed erasure round trip: drops the
     /// store's identity (unless the round trip never addressed a stored
     /// identity) and the remembered subscription email, and reports whether
-    /// either deletion went unconfirmed (SEC-29).
+    /// either deletion — or, for an adoptable legacy identity, the legacy
+    /// adoption forfeit — went unconfirmed (SEC-29).
     private func finishErasureLocalCleanup(
         _ result: DataErasureResult,
         store: UserTokenStore,
         subscriptionStore: ChangelogSubscriptionStore?,
         cleanupState: DataErasureCleanupState?,
-        resetIdentity: Bool
+        resetIdentity: Bool,
+        adoptionForfeited: Bool = true
     ) -> DataErasureResult {
         let identityReset = resetIdentity ? store.reset() : true
         let subscriptionCleared = subscriptionStore?.clear() ?? true
-        let cleanupPending = !(identityReset && subscriptionCleared)
+        let cleanupPending = !(identityReset && subscriptionCleared && adoptionForfeited)
         cleanupState?.setPending(cleanupPending)
         return DataErasureResult(
             erased: result.erased,
