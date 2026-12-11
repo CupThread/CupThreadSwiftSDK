@@ -80,12 +80,30 @@ extension UserTokenStore {
         }
     }
 
-    /// Read-only probe of the legacy adoption gates: the adoption flag, the
-    /// Keychain-held global identity, and the pre-Keychain `UserDefaults`
-    /// plaintext, in the same order ``adoptLegacyIdentityOnce()`` applies
-    /// them. Performs no writes — unlike the adoption path, nothing is
-    /// persisted, deleted, or flagged.
+    /// Read-only probe of the legacy adoption gates: the Keychain forfeit
+    /// tombstone (issue #648), the adoption flag, the Keychain-held global
+    /// identity, and the pre-Keychain `UserDefaults` plaintext, in the same
+    /// order ``adoptLegacyIdentityOnce()`` applies them. Performs no writes
+    /// — unlike the adoption path, nothing is persisted, deleted, or flagged.
     func probeLegacyIdentity() -> LegacyIdentityProbe {
+        // The Keychain forfeit tombstone (issue #648) is checked first, ahead
+        // of the `UserDefaults` adoption flag, exactly as the `token` path
+        // applied it before this probe was shared: a confirmed reset
+        // forfeits adoption outright and survives uninstall/reinstall,
+        // while an unreadable tombstone cannot prove the forfeiture did
+        // not happen, so adoption (and erasure) is suspended rather than
+        // risking the resurrection of an erased, server-revoked identity.
+        if let legacyAdoptionForfeitStore {
+            switch legacyAdoptionForfeitStore.loadResult() {
+            case .found:
+                return .adoptionCompleted
+            case .inaccessible(let status):
+                return .inaccessible(status)
+            case .notFound:
+                break
+            }
+        }
+
         if let adoptionDefaults, let adoptionFlagKey,
            adoptionDefaults.bool(forKey: adoptionFlagKey) {
             return .adoptionCompleted
