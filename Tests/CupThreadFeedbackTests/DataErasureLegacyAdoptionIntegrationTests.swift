@@ -390,6 +390,62 @@ struct DataErasureLegacyAdoptionTests {
         #expect(store.token == stored)
     }
 
+    /// The same race on the *unsigned* pending-cleanup path. The provider is
+    /// consulted in every `.notFound` case, signed in or not, so an await that
+    /// spans a concurrent `token` read mints identity N here too — and this
+    /// branch used to run the full `reset()`, deleting N. It must settle only
+    /// the outstanding obligations (forfeit retry and subscription clear).
+    @Test func unsignedPendingCleanupDoesNotDeleteAnIdentityMintedDuringTheAwait() async throws {
+        MockURLProtocol.setHandler(forHost: Self.apiHost) { _ in
+            Issue.record("an unsigned pending cleanup must not dispatch a request")
+            return (makeHTTPResponse(), try encodeJSON(["erased": false]))
+        }
+
+        // An ordinary install with no identity stored anywhere — no scoped
+        // token and no legacy identity to adopt.
+        let install = makeLegacyAdoptionInstall()
+        defer { install.cleanup() }
+
+        let store = install.store
+
+        // A previous erasure confirmed server-side but left local cleanup
+        // pending.
+        let suiteName = "test.fix656.unsignedrace.\(UUID().uuidString)"
+        let cleanupDefaults = UserDefaults(suiteName: suiteName)!
+        defer { cleanupDefaults.removePersistentDomain(forName: suiteName) }
+        let cleanupState = DataErasureCleanupState(appKey: install.appKey, defaults: cleanupDefaults)
+        cleanupState.setPending(true)
+
+        // The provider stands in for a concurrent `token` read during the
+        // await and answers `nil` (no signed-in session), which is the
+        // unsigned path.
+        let client = makeTestClient(
+            tokenStore: store,
+            authenticationProvider: {
+                _ = store.token
+                return nil
+            }
+        )
+
+        let result = try await client.eraseMyData(
+            store: store,
+            subscriptionStore: nil,
+            cleanupState: cleanupState
+        )
+
+        // The cleanup completed (marker cleared)...
+        #expect(result.erased == false)
+        #expect(result.localCleanupPending == false)
+        #expect(!cleanupState.isPending)
+        // ...and the concurrently minted identity survived, so its server-side
+        // data can still be erased by a later call.
+        let stored = try #require(
+            install.defaults.string(forKey: UserTokenStore.scopedKey(for: install.appKey))
+        )
+        #expect(UUID(uuidString: stored) != nil)
+        #expect(store.token == stored)
+    }
+
     /// A replay that matches no profile (`erased: false`) revoked nothing, so
     /// an adoptable legacy identity stays adoptable exactly as a stored token
     /// stays stored.

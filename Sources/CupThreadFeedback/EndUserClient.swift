@@ -270,59 +270,11 @@ extension FeedbackClient {
             throw FeedbackClientError.identityStorageInaccessible(status: status)
 
         case .notFound:
-            // A previous call may have confirmed the server erasure but failed
-            // the local cleanup (SEC-29). Its marker is an outstanding
-            // obligation — the identity reset, and with it the retry of a
-            // forfeit tombstone that failed to write — and must be settled
-            // before the marker can be cleared.
-            let hasPendingCleanup = cleanupState?.isPending ?? false
-            if await resolveAuthenticatedAccess() {
-                // Signed in with no stored anonymous identity: the bearer
-                // token lets the server cover the identity-linked rows.
-                // A fresh ephemeral UUID addresses nothing on this device,
-                // is never persisted, and is never served again — nothing
-                // is minted into the store (issue #656).
-                let ephemeral = UUID().uuidString.lowercased()
-                let result = try await eraseMyData(userToken: ephemeral)
-                guard result.erased || hasPendingCleanup else {
-                    return result
-                }
-                // The pending marker's outstanding obligation here is the
-                // forfeit tombstone, not an identity deletion: the resolution
-                // found no stored identity, so there is nothing this request
-                // addressed that could be dropped. Retrying the full reset
-                // would be unsafe — the authentication await above can span a
-                // concurrent `token` read that mints and persists a new
-                // identity N, and deleting N would orphan its server-side
-                // data with no local identity left to erase it. Retry only
-                // the forfeit, which is idempotent and addresses no identity.
-                let forfeited = hasPendingCleanup
-                    ? store.forfeitLegacyAdoptionAfterErasure()
-                    : true
-                return finishErasureLocalCleanup(
-                    result,
-                    store: store,
-                    subscriptionStore: subscriptionStore,
-                    cleanupState: cleanupState,
-                    resetIdentity: false,
-                    adoptionForfeited: forfeited
-                )
-            }
-            if hasPendingCleanup {
-                // A previous call confirmed the server erasure but failed
-                // the local cleanup; finish it (SEC-29) — there is still no
-                // stored identity to send.
-                return finishErasureLocalCleanup(
-                    DataErasureResult(erased: false, endUserId: nil),
-                    store: store,
-                    subscriptionStore: subscriptionStore,
-                    cleanupState: cleanupState,
-                    resetIdentity: true
-                )
-            }
-            // No stored identity, no linked session, no outstanding
-            // cleanup: there is nothing to erase and nothing to mint.
-            return DataErasureResult(erased: false, endUserId: nil)
+            return try await eraseWithNoStoredIdentity(
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState
+            )
 
         case .found(let identityToken):
             let result = try await eraseMyData(userToken: identityToken)
@@ -364,6 +316,63 @@ extension FeedbackClient {
                 adoptionForfeited: forfeited
             )
         }
+    }
+
+    /// The `.notFound` half of ``eraseMyData(store:subscriptionStore:cleanupState:)``:
+    /// no identity is stored, so nothing may be minted, and the local cleanup
+    /// never deletes an identity.
+    ///
+    /// A previous call may have confirmed the server erasure but failed the
+    /// local cleanup (SEC-29). Its marker is an outstanding obligation — the
+    /// forfeit tombstone retry and the subscription clear — and must be
+    /// settled before the marker can be cleared. The identity deletion is
+    /// deliberately not part of it: the authentication await below can span a
+    /// concurrent `token` read that mints and persists a new identity, and
+    /// that identity was never addressed by this erasure, so deleting it would
+    /// orphan its server-side data with no local identity left to erase it.
+    private func eraseWithNoStoredIdentity(
+        store: UserTokenStore,
+        subscriptionStore: ChangelogSubscriptionStore?,
+        cleanupState: DataErasureCleanupState?
+    ) async throws -> DataErasureResult {
+        let hasPendingCleanup = cleanupState?.isPending ?? false
+        if await resolveAuthenticatedAccess() {
+            // Signed in with no stored anonymous identity: the bearer token
+            // lets the server cover the identity-linked rows. A fresh
+            // ephemeral UUID addresses nothing on this device, is never
+            // persisted, and is never served again — nothing is minted into
+            // the store (issue #656).
+            let ephemeral = UUID().uuidString.lowercased()
+            let result = try await eraseMyData(userToken: ephemeral)
+            guard result.erased || hasPendingCleanup else {
+                return result
+            }
+            return finishErasureLocalCleanup(
+                result,
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState,
+                resetIdentity: false,
+                adoptionForfeited: hasPendingCleanup
+                    ? store.forfeitLegacyAdoptionAfterErasure()
+                    : true
+            )
+        }
+        if hasPendingCleanup {
+            // No session and nothing to send, but the marker still owes the
+            // forfeit retry and the subscription clear.
+            return finishErasureLocalCleanup(
+                DataErasureResult(erased: false, endUserId: nil),
+                store: store,
+                subscriptionStore: subscriptionStore,
+                cleanupState: cleanupState,
+                resetIdentity: false,
+                adoptionForfeited: store.forfeitLegacyAdoptionAfterErasure()
+            )
+        }
+        // No stored identity, no linked session, no outstanding cleanup:
+        // there is nothing to erase and nothing to mint.
+        return DataErasureResult(erased: false, endUserId: nil)
     }
 
     /// Confirms the local side of a completed erasure round trip: drops the
