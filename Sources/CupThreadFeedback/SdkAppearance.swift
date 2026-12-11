@@ -424,6 +424,41 @@ private struct ThemedRoot<Content: View>: View {
 }
 
 struct SdkSurfaceModifier: ViewModifier {
+    let client: FeedbackClient
+    let feature: SdkFeature
+
+    func body(content: Content) -> some View {
+        SdkSurfaceContainer(client: client, feature: feature) { content }
+    }
+}
+
+/// The `PublicAppConfig` the surface gate resolved, bubbled up through a
+/// preference so the surface view's own `body` can read it.
+///
+/// SwiftUI environment values injected by a modifier applied *inside* a view's
+/// `body` are invisible to that same `body`: `@Environment(\.sdkAppConfig)`
+/// only sees values from ancestor views. A surface that both applies the gate
+/// and reads the config therefore needs the resolved value handed back up;
+/// this preference key is that channel (issue #646).
+struct SdkSurfaceConfigPreferenceKey: PreferenceKey {
+    static let defaultValue: PublicAppConfig? = nil
+
+    static func reduce(value: inout PublicAppConfig?, nextValue: () -> PublicAppConfig?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// Feature gate + theme + configuration container for the public SDK surfaces.
+///
+/// Mirrors ``SdkSurfaceModifier``'s behavior (an injected `CupThreadTheme`
+/// status wins over the owned loader, disabled features show the placeholder,
+/// the console theme is applied, and the resolved configuration is injected
+/// into the environment for descendants), and additionally publishes the
+/// resolved ``PublicAppConfig`` through
+/// ``SdkSurfaceConfigPreferenceKey`` so the wrapped surface's own `body` can
+/// use it even when no ancestor `CupThreadTheme` supplied the environment
+/// value (issue #646).
+struct SdkSurfaceContainer<Content: View>: View {
     let feature: SdkFeature
 
     @Environment(\.sdkConfigStatus) private var injectedStatus
@@ -431,13 +466,16 @@ struct SdkSurfaceModifier: ViewModifier {
     @Environment(\.sdkAppConfig) private var injectedConfig
     @StateObject private var loader: SdkConfigLoader
 
-    init(client: FeedbackClient, feature: SdkFeature) {
+    private let content: Content
+
+    init(client: FeedbackClient, feature: SdkFeature, @ViewBuilder content: () -> Content) {
         self.feature = feature
         _loader = StateObject(wrappedValue: SdkConfigLoader(client: client))
+        self.content = content()
     }
 
-    func body(content: Content) -> some View {
-        gatedBody(content: content)
+    var body: some View {
+        gatedBody
             .safeWebOpenURL()
             .task {
                 guard injectedStatus == nil else { return }
@@ -445,9 +483,16 @@ struct SdkSurfaceModifier: ViewModifier {
             }
     }
 
+    /// The resolved configuration descendants (and the wrapped surface)
+    /// observe once the gate has a config: an injected parent config wins,
+    /// otherwise the owned loader's latest fetch.
+    private var resolvedConfig: PublicAppConfig? {
+        injectedConfig ?? loader.config
+    }
+
     @MainActor
     @ViewBuilder
-    private func gatedBody(content: Content) -> some View {
+    private var gatedBody: some View {
         switch sdkSurfaceResolution(injected: injectedStatus, local: loader.status) {
         case .resolved(let appearance):
             Group {
@@ -460,11 +505,12 @@ struct SdkSurfaceModifier: ViewModifier {
             .tint(appearance.theme.accentColor)
             .preferredColorScheme(appearance.theme.preferredColorScheme)
             .environment(\.sdkAppearance, appearance)
-            .environment(\.sdkAppConfig, injectedConfig ?? loader.config)
+            .environment(\.sdkAppConfig, resolvedConfig)
             .environment(
                 \.optionalImagesDisabled,
                 injectedLoader?.optionalImagesDisabled ?? loader.optionalImagesDisabled
             )
+            .preference(key: SdkSurfaceConfigPreferenceKey.self, value: resolvedConfig)
         case .waiting:
             SdkConfigWaitingView()
         case .unavailable:

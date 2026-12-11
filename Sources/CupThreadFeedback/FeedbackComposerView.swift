@@ -61,8 +61,14 @@ public struct FeedbackComposerView: View {
     @State private var hasResolvedAuthentication = false
     @Environment(\.sdkAppConfig) private var sdkAppConfig
     @Environment(\.dismiss) private var dismiss
+    /// The configuration the surface gate resolved for this presentation
+    /// (issue #646). Without an ancestor ``CupThreadTheme`` the environment
+    /// value stays `nil` inside this body — the gate injects below it — so the
+    /// gate publishes its resolved config through
+    /// ``SdkSurfaceConfigPreferenceKey`` and this state mirrors it.
+    @State private var surfaceConfig: PublicAppConfig?
 
-    private var activeConfig: PublicAppConfig? { config ?? sdkAppConfig }
+    private var activeConfig: PublicAppConfig? { config ?? sdkAppConfig ?? surfaceConfig }
 
     /// Whether the denial verdict can be decided: either anonymous feedback is
     /// allowed (the verdict cannot depend on authentication) or the resolved
@@ -183,59 +189,61 @@ public struct FeedbackComposerView: View {
     }
 
     public var body: some View {
-        Group {
-            if let result {
-                FeedbackSentView(
-                    warning: result.warning,
-                    warningCode: result.warningCode,
-                    onDismiss: onDismiss ?? { dismiss() }
-                ) {
-                    withAnimation(.snappy(duration: 0.3)) {
-                        self.result = nil
-                        self.resetForm()
-                    }
-                }
-            } else if submissionDenial != .none {
-                submissionDenial.placeholder
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(CupThreadStrings.tr("cupthread.common.cancel")) { performDismiss() }
+        SdkSurfaceContainer(client: client, feature: .feedback) {
+            Group {
+                if let result {
+                    FeedbackSentView(
+                        warning: result.warning,
+                        warningCode: result.warningCode,
+                        onDismiss: onDismiss ?? { dismiss() }
+                    ) {
+                        withAnimation(.snappy(duration: 0.3)) {
+                            self.result = nil
+                            self.resetForm()
                         }
                     }
-            } else if !isAuthenticationVerdictResolved {
-                // Neutral loading state while the access verdict is in flight
-                // (issue #367): neither the denial placeholder nor the
-                // interactive form. The sheet's swipe-down dismissal stays
-                // available as the escape hatch.
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("cupthread.feedback.composer_verdict_loading")
-            } else {
-                composer
+                } else if submissionDenial != .none {
+                    submissionDenial.placeholder
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(CupThreadStrings.tr("cupthread.common.cancel")) { performDismiss() }
+                            }
+                        }
+                } else if !isAuthenticationVerdictResolved {
+                    // Neutral loading state while the access verdict is in flight
+                    // (issue #367): neither the denial placeholder nor the
+                    // interactive form. The sheet's swipe-down dismissal stays
+                    // available as the escape hatch.
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("cupthread.feedback.composer_verdict_loading")
+                } else {
+                    composer
+                }
+            }
+            .navigationTitle(CupThreadStrings.tr("cupthread.feedback.title"))
+            #if os(iOS) || os(visionOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            #if os(macOS)
+            .frame(minWidth: 460, minHeight: 420)
+            #endif
+            .task {
+                // Read through the shared config cache: the surface gate's fetch
+                // (and any other surface's) already warmed it, so presenting the
+                // composer costs at most one config GET per TTL window. A failed
+                // read keeps the last-known console limit in force (#287) instead
+                // of the compiled-in default — the downscale driver input (#52).
+                let resolvedConfig: PublicAppConfig? = if let activeConfig { activeConfig } else { try? await client.cachedAppConfig() }
+                if let limit = FeedbackComposerAttachmentLimit.resolve(
+                    config: resolvedConfig, lastKnownLimit: client.configStore.lastKnownMaxAttachmentBytes()
+                ) { attachmentState.applyConfigLimit(limit) }
+                isAuthenticated = await client.resolveAuthenticatedAccess()
+                hasResolvedAuthentication = true
             }
         }
-        .navigationTitle(CupThreadStrings.tr("cupthread.feedback.title"))
-        #if os(iOS) || os(visionOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        #if os(macOS)
-        .frame(minWidth: 460, minHeight: 420)
-        #endif
-        .task {
-            // Read through the shared config cache: the surface gate's fetch
-            // (and any other surface's) already warmed it, so presenting the
-            // composer costs at most one config GET per TTL window. A failed
-            // read keeps the last-known console limit in force (#287) instead
-            // of the compiled-in default — the downscale driver input (#52).
-            let resolvedConfig: PublicAppConfig? = if let activeConfig { activeConfig } else { try? await client.cachedAppConfig() }
-            if let limit = FeedbackComposerAttachmentLimit.resolve(
-                config: resolvedConfig, lastKnownLimit: client.configStore.lastKnownMaxAttachmentBytes()
-            ) { attachmentState.applyConfigLimit(limit) }
-            isAuthenticated = await client.resolveAuthenticatedAccess()
-            hasResolvedAuthentication = true
-        }
-        .sdkSurface(client: client, feature: .feedback)
         .turnstileChallengeSheet($pendingChallenge)
+        .onPreferenceChange(SdkSurfaceConfigPreferenceKey.self) { surfaceConfig = $0 }
     }
 
     private var composer: some View {

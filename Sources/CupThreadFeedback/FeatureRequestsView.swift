@@ -63,10 +63,16 @@ public struct FeatureRequestsView: View {
     @State private var serverRejection = ServerRejectionLatch()
 
     @Environment(\.sdkAppConfig) private var sdkAppConfig
+    /// The configuration the surface gate resolved for this presentation
+    /// (issue #646). Without an ancestor ``CupThreadTheme`` the environment
+    /// value stays `nil` inside this body — the gate injects below it — so the
+    /// gate publishes its resolved config through
+    /// ``SdkSurfaceConfigPreferenceKey`` and this state mirrors it.
+    @State private var surfaceConfig: PublicAppConfig?
     private let configOverride: PublicAppConfig?
 
     var activeConfig: PublicAppConfig? {
-        configOverride ?? sdkAppConfig
+        configOverride ?? sdkAppConfig ?? surfaceConfig
     }
 
     /// Whether the roadmap / feature requests are permitted to load: anonymous
@@ -202,133 +208,135 @@ public struct FeatureRequestsView: View {
     }
 
     public var body: some View {
-        Group {
-            if isRoadmapPermissionBlocked {
-                SdkPermissionDeniedView(
-                    titleKey: "cupthread.permission.roadmap_title",
-                    descriptionKey: "cupthread.permission.roadmap_description",
-                    retryAction: permissionRetryAction
-                )
-            } else {
-                #if os(tvOS)
-                tvList
-                #else
-                cardScroll
-                #endif
-            }
-        }
-        .navigationTitle(CupThreadStrings.tr("cupthread.features.title"))
-        #if os(iOS) || os(visionOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .searchable(text: $searchText, prompt: Text(CupThreadStrings.tr("cupthread.features.search_prompt")))
-        // Post-submit confirmation as a top overlay (issue #270), mirroring
-        // RoadmapBoardView's reloadNotice: it composes above both layouts and
-        // every content state, so an empty or failed post-submit reload never
-        // replaces the success banner — and tvOS's list, which has no inline
-        // banner slot, still shows the confirmation.
-        .overlay(alignment: .top) {
-            featureRequestsSubmittedBanner(isVisible: showSubmittedBanner)
-        }
-        .toolbar {
-            if !isRoadmapPermissionBlocked {
-                versionFilterToolbarItem
-                composeToolbarItem
-            }
-        }
-        .sheet(isPresented: $isComposePresented) {
-            composeSheetContent()
-        }
-        .sheet(item: $activeSheet) { sheet in
-            NavigationStack {
-                switch sheet {
-                case .comments(let item):
-                    CommentsView(
-                        client: client,
-                        userToken: userToken,
-                        featureRequestId: item.id,
-                        featureRequestTitle: item.title
+        SdkSurfaceContainer(client: client, feature: .featureRequests) {
+            Group {
+                if isRoadmapPermissionBlocked {
+                    SdkPermissionDeniedView(
+                        titleKey: "cupthread.permission.roadmap_title",
+                        descriptionKey: "cupthread.permission.roadmap_description",
+                        retryAction: permissionRetryAction
                     )
-                case .profile(let userId):
-                    UserProfileView(client: client, userId: userId)
+                } else {
+                    #if os(tvOS)
+                    tvList
+                    #else
+                    cardScroll
+                    #endif
                 }
             }
-        }
-        .refreshable {
-            guard isRoadmapPermitted else { return }
-            await refreshFeatureRequests()
-        }
-        // Re-keyed on the anonymous-roadmap verdict (issue #285) and
-        // authentication resolution (issue #361): versions answers 401/403
-        // while anonymous reads are disabled; re-attempt on config transitions
-        // or when authentication resolves instead of staying stuck on the
-        // first failure.
-        .task(id: versionFilterTaskKey) {
-            await loadVersions()
-        }
-        .task(id: filterKey) {
-            guard !sentSearchText.isEmpty else {
-                // Plain listing: the backend does not rate-limit it, so no
-                // debounce or throttle admission is needed.
-                hasEmittedAdmissionNotice = false
-                await client.searchThrottle.resetLastAdmittedKey()
-                await loadFeatureRequests()
-                return
+            .navigationTitle(CupThreadStrings.tr("cupthread.features.title"))
+            #if os(iOS) || os(visionOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .searchable(text: $searchText, prompt: Text(CupThreadStrings.tr("cupthread.features.search_prompt")))
+            // Post-submit confirmation as a top overlay (issue #270), mirroring
+            // RoadmapBoardView's reloadNotice: it composes above both layouts and
+            // every content state, so an empty or failed post-submit reload never
+            // replaces the success banner — and tvOS's list, which has no inline
+            // banner slot, still shows the confirmation.
+            .overlay(alignment: .top) {
+                featureRequestsSubmittedBanner(isVisible: showSubmittedBanner)
             }
-            // Debounce keystrokes: each change restarts this task, cancelling
-            // the previous sleep before it triggers a server call. The shared
-            // throttle then spaces query-bearing fetches below the server's
-            // 30/min per-IP search budget and skips duplicate queries.
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
-            // A cancelled wait reaches no verdict (superseded keystroke or
-            // dismissed surface): leave the content and every state flag as
-            // they are.
-            guard let verdict = await client.searchThrottle.admissionVerdict(key: filterKey) else { return }
-            guard verdict == .admitted else {
-                // Another instance armed the shared duplicate gate for this
-                // key, or this presentation's predecessor was cancelled
-                // before rendering. This surface has no verdict for the key,
-                // so skipping would strand the first-load skeleton; clear
-                // the gate and load (issue #529).
-                if await recoversFromDuplicateSkip(verdict) {
+            .toolbar {
+                if !isRoadmapPermissionBlocked {
+                    versionFilterToolbarItem
+                    composeToolbarItem
+                }
+            }
+            .sheet(isPresented: $isComposePresented) {
+                composeSheetContent()
+            }
+            .sheet(item: $activeSheet) { sheet in
+                NavigationStack {
+                    switch sheet {
+                    case .comments(let item):
+                        CommentsView(
+                            client: client,
+                            userToken: userToken,
+                            featureRequestId: item.id,
+                            featureRequestTitle: item.title
+                        )
+                    case .profile(let userId):
+                        UserProfileView(client: client, userId: userId)
+                    }
+                }
+            }
+            .refreshable {
+                guard isRoadmapPermitted else { return }
+                await refreshFeatureRequests()
+            }
+            // Re-keyed on the anonymous-roadmap verdict (issue #285) and
+            // authentication resolution (issue #361): versions answers 401/403
+            // while anonymous reads are disabled; re-attempt on config transitions
+            // or when authentication resolves instead of staying stuck on the
+            // first failure.
+            .task(id: versionFilterTaskKey) {
+                await loadVersions()
+            }
+            .task(id: filterKey) {
+                guard !sentSearchText.isEmpty else {
+                    // Plain listing: the backend does not rate-limit it, so no
+                    // debounce or throttle admission is needed.
+                    hasEmittedAdmissionNotice = false
+                    await client.searchThrottle.resetLastAdmittedKey()
                     await loadFeatureRequests()
                     return
                 }
-                guard let outcome = SearchAdmissionOutcome.outcome(
-                    for: verdict,
-                    hasExistingContent: !items.isEmpty
-                ) else { return }
-                switch outcome {
-                case .inlineNotice(let message):
-                    if !hasEmittedAdmissionNotice {
-                        reloadNotice = message
-                        hasEmittedAdmissionNotice = true
+                // Debounce keystrokes: each change restarts this task, cancelling
+                // the previous sleep before it triggers a server call. The shared
+                // throttle then spaces query-bearing fetches below the server's
+                // 30/min per-IP search budget and skips duplicate queries.
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                // A cancelled wait reaches no verdict (superseded keystroke or
+                // dismissed surface): leave the content and every state flag as
+                // they are.
+                guard let verdict = await client.searchThrottle.admissionVerdict(key: filterKey) else { return }
+                guard verdict == .admitted else {
+                    // Another instance armed the shared duplicate gate for this
+                    // key, or this presentation's predecessor was cancelled
+                    // before rendering. This surface has no verdict for the key,
+                    // so skipping would strand the first-load skeleton; clear
+                    // the gate and load (issue #529).
+                    if await recoversFromDuplicateSkip(verdict) {
+                        await loadFeatureRequests()
+                        return
                     }
-                case .fullScreenError(let message):
-                    // Admission never started a load, so settle the inherited
-                    // first-load flags here — otherwise `isLoading &&
-                    // !hasLoadedOnce` keeps the skeleton up and masks the
-                    // error (issue #418).
-                    loadState.settleAdmissionDenied()
-                    loadError = message
+                    guard let outcome = SearchAdmissionOutcome.outcome(
+                        for: verdict,
+                        hasExistingContent: !items.isEmpty
+                    ) else { return }
+                    switch outcome {
+                    case .inlineNotice(let message):
+                        if !hasEmittedAdmissionNotice {
+                            reloadNotice = message
+                            hasEmittedAdmissionNotice = true
+                        }
+                    case .fullScreenError(let message):
+                        // Admission never started a load, so settle the inherited
+                        // first-load flags here — otherwise `isLoading &&
+                        // !hasLoadedOnce` keeps the skeleton up and masks the
+                        // error (issue #418).
+                        loadState.settleAdmissionDenied()
+                        loadError = message
+                    }
+                    return
                 }
-                return
+                // Admission already recorded this query's fetch slot (CONC-9).
+                await loadFeatureRequests(recordsThrottle: false)
             }
-            // Admission already recorded this query's fetch slot (CONC-9).
-            await loadFeatureRequests(recordsThrottle: false)
-        }
-        .task(id: showSubmittedBanner) {
-            guard showSubmittedBanner else { return }
-            try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) {
-                showSubmittedBanner = false
+            .task(id: showSubmittedBanner) {
+                guard showSubmittedBanner else { return }
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) {
+                    showSubmittedBanner = false
+                }
             }
+            .autoClearNotice($voteNotice)
+            .autoClearNotice($reloadNotice)
         }
-        .autoClearNotice($voteNotice)
-        .autoClearNotice($reloadNotice)
-        .sdkSurface(client: client, feature: .featureRequests)
+        .onPreferenceChange(SdkSurfaceConfigPreferenceKey.self) { surfaceConfig = $0 }
     }
 
     // MARK: Content
