@@ -292,6 +292,97 @@ struct PhotoAttachmentHelperMemoryBoundsTests {
     /// native-size RGBA decode needs ~1.6 GB.
     private static let decompressionBombPNG = PNGFixture.makeHugeCanvasPNG(width: 20_000, height: 20_000)
 
+    // MARK: - Transcode/downscale decode bounds (issue #658)
+
+    @Test("jpegRepresentationResampled refuses unusable maxDimension values")
+    func testJpegRepresentationRefusesUnusableMaxDimension() throws {
+        let cgImage = try #require(createTestCGImage(width: 200, height: 100))
+        let pngData = try #require(createPNGData(cgImage: cgImage))
+
+        // Zero, negative, NaN, and infinite caps used to omit
+        // `kCGImageSourceThumbnailMaxPixelSize` (or forward `.infinity`),
+        // decoding at native resolution.
+        for invalid: CGFloat in [0, -1, .nan, .infinity, -.infinity] {
+            #expect(
+                PhotoAttachmentHelper.jpegRepresentationResampled(from: pngData, maxDimension: invalid) == nil,
+                "maxDimension \(invalid) must be refused"
+            )
+        }
+        // A usable cap still transcodes.
+        #expect(PhotoAttachmentHelper.jpegRepresentationResampled(from: pngData, maxDimension: 64) != nil)
+    }
+
+    @Test("jpegRepresentationResampled refuses an unbounded huge canvas")
+    func testJpegRepresentationRefusesUnboundedHugeCanvas() throws {
+        let bomb = try #require(Self.decompressionBombPNG)
+        // The unconstrained (`nil`) path used to decode at native size; the
+        // PERF-6 pixel ceiling must refuse it before any pixels are touched.
+        #expect(PhotoAttachmentHelper.jpegRepresentationResampled(from: bomb, maxDimension: nil) == nil)
+        // A capped pass stays bounded and succeeds.
+        #expect(PhotoAttachmentHelper.jpegRepresentationResampled(from: bomb, maxDimension: 1024) != nil)
+    }
+
+    @Test("downscaledImageData refuses unusable maxDimension values")
+    func testDownscaledImageDataRefusesUnusableMaxDimension() throws {
+        let cgImage = try #require(createTestCGImage(width: 2000, height: 1000))
+        let pngData = try #require(createPNGData(cgImage: cgImage))
+
+        for invalid: CGFloat in [0, -100, .nan, .infinity, -.infinity] {
+            #expect(
+                PhotoAttachmentHelper.downscaledImageData(pngData, limit: 20_000_000, maxDimension: invalid) == nil,
+                "maxDimension \(invalid) must be refused"
+            )
+        }
+        let valid = try #require(
+            PhotoAttachmentHelper.downscaledImageData(pngData, limit: 20_000_000, maxDimension: 512)
+        )
+        let dimensions = try #require(decodedDimensions(of: valid))
+        #expect(max(dimensions.width, dimensions.height) <= 512)
+    }
+
+    @Test("prepareForUpload normalizes unusable maxDimension values during transcode")
+    func testPrepareForUploadNormalizesUnusableMaxDimensionDuringTranscode() async throws {
+        let cgImage = try #require(createTestCGImage(width: 5000, height: 3000))
+        let transcodeData = try #require(createTIFFData(cgImage: cgImage))
+        #expect(PhotoAttachmentHelper.requiresJPEGTranscode(transcodeData))
+
+        // A zero or infinite explicit cap used to flow straight into the
+        // transcode, decoding the 5000px source at native size.
+        for invalid: CGFloat in [0, .infinity] {
+            let prepared = try await PhotoAttachmentHelper.prepareForUpload(
+                transcodeData,
+                limit: 100_000_000,
+                stripSensitiveMetadata: false,
+                maxDimension: invalid
+            )
+            let dimensions = try #require(decodedDimensions(of: prepared.data))
+            #expect(
+                longestEdge(dimensions) <= 4096,
+                "maxDimension \(invalid) must fall back to the default cap"
+            )
+        }
+    }
+
+    @Test("prepareForUpload keeps the strip decode bound with an unusable maxDimension")
+    func testPrepareForUploadKeepsStripBoundWithUnusableMaxDimension() async throws {
+        let bomb = try #require(Self.decompressionBombPNG)
+
+        // The strip pass has no dimension cap of its own; an unusable
+        // maxDimension must not open an unbounded decode either.
+        await #expect(throws: AttachmentValidationError.unprocessableImage) {
+            _ = try await PhotoAttachmentHelper.prepareForUpload(
+                bomb,
+                limit: 20_000_000,
+                stripSensitiveMetadata: true,
+                maxDimension: .infinity
+            )
+        }
+    }
+
+    private func longestEdge(_ dimensions: (width: Int, height: Int)) -> Int {
+        Swift.max(dimensions.width, dimensions.height)
+    }
+
     private func thumbnail(of data: Data, maxPixelSize: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [

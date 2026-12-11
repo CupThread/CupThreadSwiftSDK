@@ -221,14 +221,26 @@ public enum PhotoAttachmentHelper {
     ///
     /// - Parameters:
     ///   - data: The raw image bytes.
-    ///   - maxDimension: Maximum allowed pixel size for the longest edge of the decoded bitmap, or `nil` for unconstrained decoding. Defaults to `4096`.
+    ///   - maxDimension: Maximum allowed pixel size for the longest edge of the decoded bitmap, or `nil` for unconstrained decoding (still bounded by ``PhotoAttachmentHelper/maxDecodedPixelCount``). Defaults to `4096`. Zero, negative, NaN, or infinite values are refused rather than silently disabling the cap.
     /// - Returns: JPEG bytes, or `nil` when the data cannot be decoded as an image.
     public static func jpegRepresentationResampled(
         from data: Data,
         maxDimension: CGFloat? = 4096
     ) -> Data? {
+        // A non-finite or non-positive cap would silently omit
+        // `kCGImageSourceThumbnailMaxPixelSize` and decode at native
+        // resolution (PERF-6, issue #658) — refuse it instead.
+        if let maxDimension, !(maxDimension.isFinite && maxDimension > 0) {
+            return nil
+        }
         guard !data.isEmpty,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        // Without a cap ImageIO's "thumbnail" is the full-resolution bitmap,
+        // so the declared pixel count must clear the PERF-6 ceiling before
+        // that pass runs (issue #658).
+        if maxDimension == nil, exceedsDecodeBound(source) {
             return nil
         }
         var thumbnailOptions: [CFString: Any] = [
@@ -236,13 +248,20 @@ public enum PhotoAttachmentHelper {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCache: false
         ]
-        if let maxDimension, maxDimension > 0 {
+        if let maxDimension {
             thumbnailOptions[kCGImageSourceThumbnailMaxPixelSize] = maxDimension
         }
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary)
-            ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) else {
-            return nil
+        let image: CGImage?
+        if let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) {
+            image = thumbnail
+        } else {
+            // The direct decode materializes the bitmap at its declared
+            // size: bound it by the PERF-6 pixel-count ceiling and, when a
+            // cap was requested, by the declared longest edge too
+            // (`RemoteImageLoader.boundedFallbackImage` reasoning).
+            image = boundedFallbackImage(from: source, maxDimension: maxDimension)
         }
+        guard let image else { return nil }
         let outputData = NSMutableData()
         #if canImport(UniformTypeIdentifiers)
         let jpegType = UTType.jpeg.identifier as CFString
@@ -258,6 +277,26 @@ public enum PhotoAttachmentHelper {
             return nil
         }
         return outputData as Data
+    }
+
+    /// The unconstrained direct-decode fallback, used only when ImageIO
+    /// cannot produce a thumbnail: it accepts a container whose declared
+    /// pixel count fits ``PhotoAttachmentHelper/maxDecodedPixelCount`` and —
+    /// when a `maxDimension` cap was requested — whose declared longest edge
+    /// fits that cap too, so the materialized bitmap stays bounded
+    /// (PERF-6, issue #658).
+    private static func boundedFallbackImage(
+        from source: CGImageSource,
+        maxDimension: CGFloat?
+    ) -> CGImage? {
+        guard let dimensions = declaredPixelDimensions(source),
+              !exceedsDecodeBound(source) else {
+            return nil
+        }
+        if let maxDimension, CGFloat(max(dimensions.width, dimensions.height)) > maxDimension {
+            return nil
+        }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary)
     }
 
     /// Re-encodes image data to strip sensitive metadata (EXIF, GPS location, device serials, TIFF, IPTC),
@@ -342,15 +381,28 @@ public enum PhotoAttachmentHelper {
     /// and the guarded decode is the only place the buffer would be
     /// materialized.
     static func exceedsDecodeBound(_ source: CGImageSource) -> Bool {
+        guard let dimensions = declaredPixelDimensions(source) else {
+            // No usable declared dimensions: the size cannot be verified, and
+            // the guarded decode is the only place the buffer would be
+            // materialized.
+            return true
+        }
+        let (pixelCount, overflowed) = dimensions.width.multipliedReportingOverflow(by: dimensions.height)
+        // A product that overflows `Int` is larger than the bound by construction.
+        return overflowed || pixelCount > maxDecodedPixelCount
+    }
+
+    /// The container's declared pixel dimensions, read from the header
+    /// without decoding any pixels, or `nil` when the container declares no
+    /// usable size.
+    static func declaredPixelDimensions(_ source: CGImageSource) -> (width: Int, height: Int)? {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0 else {
-            return true
+            return nil
         }
-        let (pixelCount, overflowed) = width.multipliedReportingOverflow(by: height)
-        // A product that overflows `Int` is larger than the bound by construction.
-        return overflowed || pixelCount > maxDecodedPixelCount
+        return (width, height)
     }
 
     static func isAnimatedImageContainer(source: CGImageSource, data: Data) -> Bool {
