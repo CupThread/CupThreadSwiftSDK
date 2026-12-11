@@ -270,21 +270,36 @@ private func resolvePresenter() async -> UIViewController? {
 }
 
 @MainActor
-private func topViewController(base: UIViewController? = nil) -> UIViewController? {
+private func topViewController() -> UIViewController? {
     let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    let root = base ?? scenes
+    let root = scenes
         .flatMap(\.windows)
         .first { $0.isKeyWindow }?
         .rootViewController
         ?? scenes.flatMap(\.windows).first?.rootViewController
-    if let nav = root as? UINavigationController {
-        return topViewController(base: nav.visibleViewController)
+    return root.map(topViewController(from:))
+}
+
+/// Walks from `root` down to the controller currently on top: a navigation
+/// controller's visible child, a tab bar controller's selected child, or a
+/// presented controller, in that order of precedence.
+///
+/// Each step recurses only when the child actually exists (issue #647): an
+/// empty `UINavigationController` / `UITabBarController` has no child to
+/// descend into, so the walk returns it instead of looping back to the
+/// window's root forever. The traversal takes its starting controller as a
+/// parameter and never re-reads `UIApplication.shared.connectedScenes`, so a
+/// recursive step cannot reset itself back to the root.
+@MainActor
+func topViewController(from root: UIViewController) -> UIViewController {
+    if let nav = root as? UINavigationController, let visible = nav.visibleViewController {
+        return topViewController(from: visible)
     }
-    if let tab = root as? UITabBarController {
-        return topViewController(base: tab.selectedViewController)
+    if let tab = root as? UITabBarController, let selected = tab.selectedViewController {
+        return topViewController(from: selected)
     }
-    if let presented = root?.presentedViewController {
-        return topViewController(base: presented)
+    if let presented = root.presentedViewController {
+        return topViewController(from: presented)
     }
     return root
 }
