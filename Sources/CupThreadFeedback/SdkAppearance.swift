@@ -464,6 +464,11 @@ struct SdkSurfaceContainer<Content: View>: View {
     @Environment(\.sdkConfigStatus) private var injectedStatus
     @Environment(\.sdkConfigLoader) private var injectedLoader
     @Environment(\.sdkAppConfig) private var injectedConfig
+    /// The parent hierarchy's reactive protection value. Reading the
+    /// environment value (not the injected loader's property) makes this
+    /// modifier re-evaluate when a managing ``CupThreadTheme`` flips it
+    /// (issue #650).
+    @Environment(\.optionalImagesDisabled) private var injectedOptionalImagesDisabled
     @StateObject private var loader: SdkConfigLoader
 
     private let content: Content
@@ -506,9 +511,13 @@ struct SdkSurfaceContainer<Content: View>: View {
             .preferredColorScheme(appearance.theme.preferredColorScheme)
             .environment(\.sdkAppearance, appearance)
             .environment(\.sdkAppConfig, resolvedConfig)
+            // Inside a managing theme the parent's reactive value wins and is
+            // re-injected as-is: shadowing it with an unobserved loader
+            // snapshot froze a stale `false` (issue #650). Without a parent,
+            // the owned loader supplies the value.
             .environment(
                 \.optionalImagesDisabled,
-                injectedLoader?.optionalImagesDisabled ?? loader.optionalImagesDisabled
+                injectedLoader != nil ? injectedOptionalImagesDisabled : loader.optionalImagesDisabled
             )
             .preference(key: SdkSurfaceConfigPreferenceKey.self, value: resolvedConfig)
         case .waiting:
@@ -528,6 +537,7 @@ struct OptionalImageProtectionModifier: ViewModifier {
     let client: FeedbackClient
 
     @Environment(\.sdkConfigLoader) private var injectedLoader
+    @Environment(\.sdkConfigStatus) private var injectedStatus
     @StateObject private var loader: ResourceProtectionLoader
 
     init(client: FeedbackClient) {
@@ -535,16 +545,32 @@ struct OptionalImageProtectionModifier: ViewModifier {
         _loader = StateObject(wrappedValue: ResourceProtectionLoader(client: client))
     }
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .environment(
-                \.optionalImagesDisabled,
-                injectedLoader?.optionalImagesDisabled ?? loader.optionalImagesDisabled
-            )
-            .task {
-                guard injectedLoader == nil else { return }
-                await loader.resolve()
+        if injectedLoader != nil {
+            // A managing hierarchy already publishes a reactive value; do not
+            // shadow it with an unobserved loader snapshot (issue #650). While
+            // that hierarchy is still resolving, fail closed so a cold view
+            // cannot request optional images before resource protection is
+            // known — `ThemedRoot` re-renders on resolution and drops this
+            // override.
+            if injectedStatus == nil || isInjectedStatusLoading {
+                content.environment(\.optionalImagesDisabled, true)
+            } else {
+                content
             }
+        } else {
+            content
+                .environment(\.optionalImagesDisabled, loader.optionalImagesDisabled)
+                .task { await loader.resolve() }
+        }
+    }
+
+    /// Whether the managing hierarchy's loader has not resolved yet.
+    private var isInjectedStatusLoading: Bool {
+        guard let injectedStatus else { return false }
+        if case .loading = injectedStatus { return true }
+        return false
     }
 }
 
