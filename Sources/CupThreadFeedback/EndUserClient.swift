@@ -270,6 +270,12 @@ extension FeedbackClient {
             throw FeedbackClientError.identityStorageInaccessible(status: status)
 
         case .notFound:
+            // A previous call may have confirmed the server erasure but failed
+            // the local cleanup (SEC-29). Its marker is an outstanding
+            // obligation — the identity reset, and with it the retry of a
+            // forfeit tombstone that failed to write — and must be settled
+            // before the marker can be cleared.
+            let hasPendingCleanup = cleanupState?.isPending ?? false
             if await resolveAuthenticatedAccess() {
                 // Signed in with no stored anonymous identity: the bearer
                 // token lets the server cover the identity-linked rows.
@@ -278,18 +284,21 @@ extension FeedbackClient {
                 // is minted into the store (issue #656).
                 let ephemeral = UUID().uuidString.lowercased()
                 let result = try await eraseMyData(userToken: ephemeral)
-                guard result.erased || (cleanupState?.isPending ?? false) else {
+                guard result.erased || hasPendingCleanup else {
                     return result
                 }
+                // The reset runs only when it has an outstanding obligation:
+                // for an ordinary signed-in empty store there is no identity
+                // to drop, but a pending marker still needs its retry.
                 return finishErasureLocalCleanup(
                     result,
                     store: store,
                     subscriptionStore: subscriptionStore,
                     cleanupState: cleanupState,
-                    resetIdentity: false
+                    resetIdentity: hasPendingCleanup
                 )
             }
-            if cleanupState?.isPending == true {
+            if hasPendingCleanup {
                 // A previous call confirmed the server erasure but failed
                 // the local cleanup; finish it (SEC-29) — there is still no
                 // stored identity to send.
@@ -362,7 +371,13 @@ extension FeedbackClient {
     ) -> DataErasureResult {
         let identityReset = resetIdentity ? store.reset() : true
         let subscriptionCleared = subscriptionStore?.clear() ?? true
-        let cleanupPending = !(identityReset && subscriptionCleared && adoptionForfeited)
+        // A confirmed reset already forfeits legacy adoption durably
+        // (``UserTokenStore/reset()`` writes the same flag and tombstone), so
+        // it satisfies the forfeit obligation even when the explicit
+        // post-erasure forfeit could not confirm. Pending only when no
+        // attempt made the forfeit durable.
+        let forfeitDurable = adoptionForfeited || identityReset
+        let cleanupPending = !(identityReset && subscriptionCleared && forfeitDurable)
         cleanupState?.setPending(cleanupPending)
         return DataErasureResult(
             erased: result.erased,

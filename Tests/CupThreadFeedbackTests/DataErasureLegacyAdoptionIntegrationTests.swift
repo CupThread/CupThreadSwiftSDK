@@ -204,7 +204,7 @@ struct DataErasureLegacyAdoptionTests {
             ),
             adoptionDefaults: install.defaults,
             adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey),
-            legacyAdoptionForfeitStore: InaccessibleReadStorageDouble()
+            legacyAdoptionForfeitStore: ErasureInaccessibleReadStorage()
         )
 
         let client = makeTestClient(tokenStore: store)
@@ -294,7 +294,7 @@ struct DataErasureLegacyAdoptionTests {
         defer { install.cleanup() }
 
         let store = UserTokenStore(
-            storage: RefusingDeleteStorageDouble(),
+            storage: ErasureRefusingDeleteStorage(),
             legacyUserDefaults: install.defaults,
             legacyKey: UserTokenStore.defaultKey,
             legacyGlobalStore: UserDefaultsTokenStorage(
@@ -322,6 +322,118 @@ struct DataErasureLegacyAdoptionTests {
         #expect(store.token != legacy)
     }
 
+    /// A successful reset already forfeits durably, so it satisfies the
+    /// forfeit obligation when the explicit post-erasure forfeit could not
+    /// confirm (its tombstone write failed). Reporting pending there would
+    /// strand an unnecessary retry marker.
+    @Test func successfulResetSatisfiesTheForfeitObligation() async throws {
+        MockURLProtocol.setHandler(forHost: Self.apiHost) { request in
+            let token = request.value(forHTTPHeaderField: "X-User-Token")
+            return (makeHTTPResponse(), try encodeJSON(["erased": true, "endUserId": token]))
+        }
+
+        let legacy = UUID().uuidString.lowercased()
+        let install = makeInstall(legacyGlobalToken: legacy)
+        defer { install.cleanup() }
+
+        // The tombstone store refuses exactly the explicit post-erasure
+        // write and accepts the one `reset()` makes right after it.
+        let oneRefusal = ErasureRefuseFirstSaveStorage()
+        let store = UserTokenStore(
+            storage: UserDefaultsTokenStorage(
+                userDefaults: install.defaults,
+                key: UserTokenStore.scopedKey(for: install.appKey)
+            ),
+            legacyUserDefaults: install.defaults,
+            legacyKey: UserTokenStore.defaultKey,
+            legacyGlobalStore: UserDefaultsTokenStorage(
+                userDefaults: install.keychainStandIn,
+                key: ScopedInstall.globalLegacyKey
+            ),
+            adoptionDefaults: install.defaults,
+            adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey),
+            legacyAdoptionForfeitStore: oneRefusal
+        )
+
+        let client = makeTestClient(tokenStore: store)
+        let result = try await client.eraseMyData(store: store, subscriptionStore: nil)
+
+        #expect(result.erased == true)
+        #expect(result.localCleanupPending == false)
+        #expect(oneRefusal.stored == "forfeited")
+        #expect(store.token != legacy)
+    }
+
+    /// A signed-in retry of a pending cleanup must retry the forfeit
+    /// tombstone, not just the marker. When the first-touch erasure could not
+    /// write the tombstone, the adoption flag alone blocks adoption for this
+    /// install; after a reinstall wipes `UserDefaults` the retained legacy
+    /// identity would become adoptable again, so the tombstone obligation
+    /// survives the `.notFound` resolution the committed flag produces.
+    @Test func signedInPendingCleanupRetriesTheForfeitTombstone() async throws {
+        MockURLProtocol.setHandler(forHost: Self.apiHost) { request in
+            let token = request.value(forHTTPHeaderField: "X-User-Token")
+            return (makeHTTPResponse(), try encodeJSON(["erased": true, "endUserId": token]))
+        }
+
+        let legacy = UUID().uuidString.lowercased()
+        let install = makeInstall(legacyGlobalToken: legacy)
+        defer { install.cleanup() }
+
+        // The Keychain refuses the tombstone write (locked before first
+        // unlock) while every other write and delete confirms.
+        let refusingTombstone = ErasureRefusingSaveStorage()
+        let store = UserTokenStore(
+            storage: UserDefaultsTokenStorage(
+                userDefaults: install.defaults,
+                key: UserTokenStore.scopedKey(for: install.appKey)
+            ),
+            legacyUserDefaults: install.defaults,
+            legacyKey: UserTokenStore.defaultKey,
+            legacyGlobalStore: UserDefaultsTokenStorage(
+                userDefaults: install.keychainStandIn,
+                key: ScopedInstall.globalLegacyKey
+            ),
+            adoptionDefaults: install.defaults,
+            adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey),
+            legacyAdoptionForfeitStore: refusingTombstone
+        )
+
+        let suiteName = "test.fix656.pending.\(UUID().uuidString)"
+        let cleanupDefaults = UserDefaults(suiteName: suiteName)!
+        defer { cleanupDefaults.removePersistentDomain(forName: suiteName) }
+        let cleanupState = DataErasureCleanupState(appKey: install.appKey, defaults: cleanupDefaults)
+
+        let client = makeTestClient(
+            tokenStore: store,
+            authenticationProvider: { "bearer-session" }
+        )
+
+        let first = try await client.eraseMyData(
+            store: store,
+            subscriptionStore: nil,
+            cleanupState: cleanupState
+        )
+        #expect(first.erased == true)
+        #expect(first.localCleanupPending == true)
+        #expect(cleanupState.isPending)
+        #expect(install.adoptionFlag)
+        #expect(refusingTombstone.stored == nil)
+
+        // The device unlocks. The retry resolves `.notFound` (the committed
+        // flag already forfeits adoption), yet the outstanding marker must
+        // still drive a reset so the tombstone write is retried.
+        refusingTombstone.acceptsWrites = true
+        let retry = try await client.eraseMyData(
+            store: store,
+            subscriptionStore: nil,
+            cleanupState: cleanupState
+        )
+        #expect(retry.localCleanupPending == false)
+        #expect(!cleanupState.isPending)
+        #expect(refusingTombstone.stored == "forfeited")
+    }
+
     /// A replay that matches no profile (`erased: false`) revoked nothing, so
     /// an adoptable legacy identity stays adoptable exactly as a stored token
     /// stays stored.
@@ -342,58 +454,4 @@ struct DataErasureLegacyAdoptionTests {
         #expect(install.forfeitTombstone == nil)
         #expect(install.store.token == legacy)
     }
-}
-
-/// Storage double whose deletions never confirm, standing in for a Keychain
-/// whose `SecItemDelete` keeps failing (e.g. `errSecInteractionNotAllowed`).
-private final class RefusingDeleteStorageDouble: TokenStorage, @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: String?
-
-    func load() -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return stored
-    }
-
-    func save(_ token: String) {
-        _ = saveConfirmed(token)
-    }
-
-    @discardableResult
-    func saveConfirmed(_ token: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        stored = token
-        return true
-    }
-
-    func delete() {
-        lock.lock()
-        defer { lock.unlock() }
-        stored = nil
-    }
-
-    @discardableResult
-    func deleteConfirmed() -> Bool { false }
-}
-
-/// Storage double whose reads never confirm, standing in for an item that is
-/// present but unreadable (SEC-7).
-private final class InaccessibleReadStorageDouble: TokenStorage, @unchecked Sendable {
-    func load() -> String? { nil }
-
-    func loadResult() -> TokenLoadResult { .inaccessible(errSecInteractionNotAllowed) }
-
-    func save(_ token: String) {
-        _ = saveConfirmed(token)
-    }
-
-    @discardableResult
-    func saveConfirmed(_ token: String) -> Bool { true }
-
-    func delete() {}
-
-    @discardableResult
-    func deleteConfirmed() -> Bool { true }
 }
