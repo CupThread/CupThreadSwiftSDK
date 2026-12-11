@@ -1,6 +1,10 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import CupThreadFeedback
+#if canImport(AppKit)
+import AppKit
+#endif
 
 // All network tests share the static MockURLProtocol handler, so they run
 // serialized. This suite uses its own base host so it can run in parallel.
