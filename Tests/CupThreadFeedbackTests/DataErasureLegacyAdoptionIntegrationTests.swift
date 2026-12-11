@@ -25,107 +25,6 @@ import Testing
 struct DataErasureLegacyAdoptionTests {
     static let apiHost = "erase-legacy-integration.example.com"
 
-    /// An app-key-scoped install with the Keychain/UserDefaults split made
-    /// explicit, mirroring ``UserTokenStoreResetForfeitTests``: everything in
-    /// `UserDefaults.standard` (scoped token, adoption flag, legacy plaintext
-    /// mirror) is wipeable, everything the Keychain persists (the global
-    /// legacy item and the forfeit tombstone) survives a reinstall.
-    struct ScopedInstall {
-        static let globalLegacyKey = "test.fix656.global.legacy"
-
-        let appKey: String
-        let defaults: UserDefaults
-        let defaultsSuite: String
-        let keychainStandIn: UserDefaults
-        let keychainSuite: String
-        let store: UserTokenStore
-
-        /// Wipes the `UserDefaults` side and returns a fresh install-shaped
-        /// store over the *same* persistent Keychain stand-in, mirroring an
-        /// app uninstall/reinstall on iOS/visionOS/tvOS.
-        func reinstall() -> ScopedInstall {
-            defaults.removePersistentDomain(forName: defaultsSuite)
-            let freshDefaults = UserDefaults(suiteName: defaultsSuite)!
-            return Self.makeStore(
-                appKey: appKey,
-                defaults: freshDefaults,
-                defaultsSuite: defaultsSuite,
-                keychainStandIn: keychainStandIn,
-                keychainSuite: keychainSuite
-            )
-        }
-
-        func cleanup() {
-            defaults.removePersistentDomain(forName: defaultsSuite)
-            keychainStandIn.removePersistentDomain(forName: keychainSuite)
-        }
-
-        static func makeStore(
-            appKey: String,
-            defaults: UserDefaults,
-            defaultsSuite: String,
-            keychainStandIn: UserDefaults,
-            keychainSuite: String
-        ) -> ScopedInstall {
-            let store = UserTokenStore(
-                storage: UserDefaultsTokenStorage(
-                    userDefaults: defaults,
-                    key: UserTokenStore.scopedKey(for: appKey)
-                ),
-                legacyUserDefaults: defaults,
-                legacyKey: UserTokenStore.defaultKey,
-                legacyGlobalStore: UserDefaultsTokenStorage(
-                    userDefaults: keychainStandIn,
-                    key: globalLegacyKey
-                ),
-                adoptionDefaults: defaults,
-                adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: appKey),
-                legacyAdoptionForfeitStore: UserDefaultsTokenStorage(
-                    userDefaults: keychainStandIn,
-                    key: UserTokenStore.legacyForfeitAccount(for: appKey)
-                )
-            )
-            return ScopedInstall(
-                appKey: appKey,
-                defaults: defaults,
-                defaultsSuite: defaultsSuite,
-                keychainStandIn: keychainStandIn,
-                keychainSuite: keychainSuite,
-                store: store
-            )
-        }
-
-        var globalLegacyToken: String? {
-            keychainStandIn.string(forKey: Self.globalLegacyKey)
-        }
-
-        var adoptionFlag: Bool {
-            defaults.bool(forKey: UserTokenStore.legacyAdoptionFlagKey(for: appKey))
-        }
-
-        var forfeitTombstone: String? {
-            keychainStandIn.string(forKey: UserTokenStore.legacyForfeitAccount(for: appKey))
-        }
-    }
-
-    func makeInstall(legacyGlobalToken: String? = nil) -> ScopedInstall {
-        let appKey = "app_\(UUID().uuidString)"
-        let defaultsSuite = "test.fix656.defaults.\(UUID().uuidString)"
-        let keychainSuite = "test.fix656.keychain.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: defaultsSuite)!
-        let keychainStandIn = UserDefaults(suiteName: keychainSuite)!
-        if let legacyGlobalToken {
-            keychainStandIn.set(legacyGlobalToken, forKey: ScopedInstall.globalLegacyKey)
-        }
-        return ScopedInstall.makeStore(
-            appKey: appKey,
-            defaults: defaults,
-            defaultsSuite: defaultsSuite,
-            keychainStandIn: keychainStandIn,
-            keychainSuite: keychainSuite
-        )
-    }
-
     func makeTestClient(
         tokenStore: UserTokenStore? = nil,
         authenticationProvider: (@Sendable () async -> String?)? = nil
@@ -154,7 +53,7 @@ struct DataErasureLegacyAdoptionTests {
         }
 
         let legacy = UUID().uuidString.lowercased()
-        let install = makeInstall(legacyGlobalToken: legacy)
+        let install = makeLegacyAdoptionInstall(legacyGlobalToken: legacy)
         defer { install.cleanup() }
 
         // A confirmed reset already ran, and the reinstall wiped the
@@ -188,7 +87,7 @@ struct DataErasureLegacyAdoptionTests {
         }
 
         let legacy = UUID().uuidString.lowercased()
-        let install = makeInstall(legacyGlobalToken: legacy)
+        let install = makeLegacyAdoptionInstall(legacyGlobalToken: legacy)
         defer { install.cleanup() }
 
         let store = UserTokenStore(
@@ -200,7 +99,7 @@ struct DataErasureLegacyAdoptionTests {
             legacyKey: UserTokenStore.defaultKey,
             legacyGlobalStore: UserDefaultsTokenStorage(
                 userDefaults: install.keychainStandIn,
-                key: ScopedInstall.globalLegacyKey
+                key: LegacyAdoptionInstall.globalLegacyKey
             ),
             adoptionDefaults: install.defaults,
             adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey),
@@ -238,7 +137,7 @@ struct DataErasureLegacyAdoptionTests {
         }
 
         let legacy = UUID().uuidString.lowercased()
-        let install = makeInstall(legacyGlobalToken: legacy)
+        let install = makeLegacyAdoptionInstall(legacyGlobalToken: legacy)
         defer { install.cleanup() }
 
         // Upgrade install, never read: the scoped item is absent, the global
@@ -290,7 +189,7 @@ struct DataErasureLegacyAdoptionTests {
         }
 
         let legacy = UUID().uuidString.lowercased()
-        let install = makeInstall(legacyGlobalToken: legacy)
+        let install = makeLegacyAdoptionInstall(legacyGlobalToken: legacy)
         defer { install.cleanup() }
 
         let store = UserTokenStore(
@@ -299,7 +198,7 @@ struct DataErasureLegacyAdoptionTests {
             legacyKey: UserTokenStore.defaultKey,
             legacyGlobalStore: UserDefaultsTokenStorage(
                 userDefaults: install.keychainStandIn,
-                key: ScopedInstall.globalLegacyKey
+                key: LegacyAdoptionInstall.globalLegacyKey
             ),
             adoptionDefaults: install.defaults,
             adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey),
@@ -333,7 +232,7 @@ struct DataErasureLegacyAdoptionTests {
         }
 
         let legacy = UUID().uuidString.lowercased()
-        let install = makeInstall(legacyGlobalToken: legacy)
+        let install = makeLegacyAdoptionInstall(legacyGlobalToken: legacy)
         defer { install.cleanup() }
 
         // The tombstone store refuses exactly the explicit post-erasure
@@ -348,7 +247,7 @@ struct DataErasureLegacyAdoptionTests {
             legacyKey: UserTokenStore.defaultKey,
             legacyGlobalStore: UserDefaultsTokenStorage(
                 userDefaults: install.keychainStandIn,
-                key: ScopedInstall.globalLegacyKey
+                key: LegacyAdoptionInstall.globalLegacyKey
             ),
             adoptionDefaults: install.defaults,
             adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey),
@@ -377,7 +276,7 @@ struct DataErasureLegacyAdoptionTests {
         }
 
         let legacy = UUID().uuidString.lowercased()
-        let install = makeInstall(legacyGlobalToken: legacy)
+        let install = makeLegacyAdoptionInstall(legacyGlobalToken: legacy)
         defer { install.cleanup() }
 
         // The Keychain refuses the tombstone write (locked before first
@@ -392,7 +291,7 @@ struct DataErasureLegacyAdoptionTests {
             legacyKey: UserTokenStore.defaultKey,
             legacyGlobalStore: UserDefaultsTokenStorage(
                 userDefaults: install.keychainStandIn,
-                key: ScopedInstall.globalLegacyKey
+                key: LegacyAdoptionInstall.globalLegacyKey
             ),
             adoptionDefaults: install.defaults,
             adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey),
@@ -434,6 +333,63 @@ struct DataErasureLegacyAdoptionTests {
         #expect(refusingTombstone.stored == "forfeited")
     }
 
+    /// A pending cleanup retry must not delete an identity the erasure did not
+    /// address. The signed-in `.notFound` retry resolves "nothing stored",
+    /// awaits the authentication provider, and only then completes local
+    /// cleanup — an await that can span a concurrent `token` read minting and
+    /// persisting a fresh identity N. Deleting N there would leave its
+    /// server-side data unerased with no local identity left to erase it, so
+    /// the retry settles only the forfeit obligation.
+    @Test func signedInPendingCleanupDoesNotDeleteAnIdentityMintedDuringTheAwait() async throws {
+        MockURLProtocol.setHandler(forHost: Self.apiHost) { request in
+            let token = request.value(forHTTPHeaderField: "X-User-Token")
+            return (makeHTTPResponse(), try encodeJSON(["erased": true, "endUserId": token]))
+        }
+
+        // An ordinary install with no identity stored anywhere — no scoped
+        // token and no legacy identity to adopt.
+        let install = makeLegacyAdoptionInstall()
+        defer { install.cleanup() }
+
+        let store = install.store
+
+        // A previous erasure confirmed server-side but left local cleanup
+        // pending.
+        let suiteName = "test.fix656.race.\(UUID().uuidString)"
+        let cleanupDefaults = UserDefaults(suiteName: suiteName)!
+        defer { cleanupDefaults.removePersistentDomain(forName: suiteName) }
+        let cleanupState = DataErasureCleanupState(appKey: install.appKey, defaults: cleanupDefaults)
+        cleanupState.setPending(true)
+
+        // The provider stands in for a concurrent `token` read: by the time it
+        // answers, the store holds a freshly minted identity the request never
+        // addresses.
+        let client = makeTestClient(
+            tokenStore: store,
+            authenticationProvider: {
+                _ = store.token
+                return "bearer-session"
+            }
+        )
+
+        let result = try await client.eraseMyData(
+            store: store,
+            subscriptionStore: nil,
+            cleanupState: cleanupState
+        )
+
+        // The cleanup completed (marker cleared, subscription cleared)...
+        #expect(result.localCleanupPending == false)
+        #expect(!cleanupState.isPending)
+        // ...and the concurrently minted identity survived, so its server-side
+        // data can still be erased by a later call.
+        let stored = try #require(
+            install.defaults.string(forKey: UserTokenStore.scopedKey(for: install.appKey))
+        )
+        #expect(UUID(uuidString: stored) != nil)
+        #expect(store.token == stored)
+    }
+
     /// A replay that matches no profile (`erased: false`) revoked nothing, so
     /// an adoptable legacy identity stays adoptable exactly as a stored token
     /// stays stored.
@@ -443,7 +399,7 @@ struct DataErasureLegacyAdoptionTests {
         }
 
         let legacy = UUID().uuidString.lowercased()
-        let install = makeInstall(legacyGlobalToken: legacy)
+        let install = makeLegacyAdoptionInstall(legacyGlobalToken: legacy)
         defer { install.cleanup() }
 
         let client = makeTestClient(tokenStore: install.store)

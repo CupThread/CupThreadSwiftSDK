@@ -287,15 +287,25 @@ extension FeedbackClient {
                 guard result.erased || hasPendingCleanup else {
                     return result
                 }
-                // The reset runs only when it has an outstanding obligation:
-                // for an ordinary signed-in empty store there is no identity
-                // to drop, but a pending marker still needs its retry.
+                // The pending marker's outstanding obligation here is the
+                // forfeit tombstone, not an identity deletion: the resolution
+                // found no stored identity, so there is nothing this request
+                // addressed that could be dropped. Retrying the full reset
+                // would be unsafe — the authentication await above can span a
+                // concurrent `token` read that mints and persists a new
+                // identity N, and deleting N would orphan its server-side
+                // data with no local identity left to erase it. Retry only
+                // the forfeit, which is idempotent and addresses no identity.
+                let forfeited = hasPendingCleanup
+                    ? store.forfeitLegacyAdoptionAfterErasure()
+                    : true
                 return finishErasureLocalCleanup(
                     result,
                     store: store,
                     subscriptionStore: subscriptionStore,
                     cleanupState: cleanupState,
-                    resetIdentity: hasPendingCleanup
+                    resetIdentity: false,
+                    adoptionForfeited: forfeited
                 )
             }
             if hasPendingCleanup {
