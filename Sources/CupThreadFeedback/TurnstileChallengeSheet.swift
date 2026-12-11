@@ -60,6 +60,12 @@ public struct TurnstileChallengeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var phase: Phase = .loading
     @State private var reloadID = UUID()
+    /// Set once a terminal action has run (Verified or Cancel). The web view's
+    /// bridge handler stays installed until the dismissal animation finishes
+    /// and `dismantle` runs, so a late token or a Cancel tap during that
+    /// window must be ignored instead of running a second terminal action
+    /// (issue #649).
+    @State private var hasSettled = false
 
     /// Creates a challenge sheet for an already-resolved page URL.
     /// - Parameters:
@@ -89,7 +95,10 @@ public struct TurnstileChallengeSheet: View {
                     url: challengeURL,
                     reloadID: reloadID,
                     onMessage: handle,
-                    onLoadFailure: { phase = .failed }
+                    onLoadFailure: {
+                        guard !hasSettled else { return }
+                        phase = .failed
+                    }
                 )
                 .accessibilityIdentifier("cupthread.turnstile.webview")
 
@@ -111,9 +120,12 @@ public struct TurnstileChallengeSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(CupThreadStrings.tr("cupthread.common.cancel")) {
+                        guard !hasSettled else { return }
+                        hasSettled = true
                         onCancel()
                         dismiss()
                     }
+                    .disabled(hasSettled)
                     .accessibilityIdentifier("cupthread.turnstile.challenge_cancel")
                 }
             }
@@ -155,8 +167,10 @@ public struct TurnstileChallengeSheet: View {
     }
 
     private func handle(_ message: TurnstileBridgeMessage) {
+        guard !hasSettled else { return }
         switch message {
         case .token(let token):
+            hasSettled = true
             phase = .verified
             onVerified(token)
             dismiss()
