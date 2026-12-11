@@ -335,7 +335,6 @@ extension FeedbackClient {
         subscriptionStore: ChangelogSubscriptionStore?,
         cleanupState: DataErasureCleanupState?
     ) async throws -> DataErasureResult {
-        let hasPendingCleanup = cleanupState?.isPending ?? false
         if await resolveAuthenticatedAccess() {
             // Signed in with no stored anonymous identity: the bearer token
             // lets the server cover the identity-linked rows. A fresh
@@ -344,7 +343,12 @@ extension FeedbackClient {
             // the store (issue #656).
             let ephemeral = UUID().uuidString.lowercased()
             let result = try await eraseMyData(userToken: ephemeral)
-            guard result.erased || hasPendingCleanup else {
+            // Read the marker only now, after the last await: an overlapping
+            // erasure can record (or settle) it while this call waits, and a
+            // snapshot taken before the await would either clear a marker it
+            // never retried or drop a subscription recorded in the meantime.
+            let pendingCleanup = cleanupState?.isPending ?? false
+            guard result.erased || pendingCleanup else {
                 return result
             }
             return finishErasureLocalCleanup(
@@ -353,26 +357,28 @@ extension FeedbackClient {
                 subscriptionStore: subscriptionStore,
                 cleanupState: cleanupState,
                 resetIdentity: false,
-                adoptionForfeited: hasPendingCleanup
+                adoptionForfeited: pendingCleanup
                     ? store.forfeitLegacyAdoptionAfterErasure()
                     : true
             )
         }
-        if hasPendingCleanup {
-            // No session and nothing to send, but the marker still owes the
-            // forfeit retry and the subscription clear.
-            return finishErasureLocalCleanup(
-                DataErasureResult(erased: false, endUserId: nil),
-                store: store,
-                subscriptionStore: subscriptionStore,
-                cleanupState: cleanupState,
-                resetIdentity: false,
-                adoptionForfeited: store.forfeitLegacyAdoptionAfterErasure()
-            )
+        // Same rule on the unsigned path, which has no await of its own but
+        // follows the provider await above.
+        guard cleanupState?.isPending ?? false else {
+            // No stored identity, no linked session, no outstanding cleanup:
+            // there is nothing to erase and nothing to mint.
+            return DataErasureResult(erased: false, endUserId: nil)
         }
-        // No stored identity, no linked session, no outstanding cleanup:
-        // there is nothing to erase and nothing to mint.
-        return DataErasureResult(erased: false, endUserId: nil)
+        // No session and nothing to send, but the marker still owes the
+        // forfeit retry and the subscription clear.
+        return finishErasureLocalCleanup(
+            DataErasureResult(erased: false, endUserId: nil),
+            store: store,
+            subscriptionStore: subscriptionStore,
+            cleanupState: cleanupState,
+            resetIdentity: false,
+            adoptionForfeited: store.forfeitLegacyAdoptionAfterErasure()
+        )
     }
 
     /// Confirms the local side of a completed erasure round trip: drops the
@@ -393,9 +399,10 @@ extension FeedbackClient {
         // A confirmed reset already forfeits legacy adoption durably
         // (``UserTokenStore/reset()`` writes the same flag and tombstone), so
         // it satisfies the forfeit obligation even when the explicit
-        // post-erasure forfeit could not confirm. Pending only when no
-        // attempt made the forfeit durable.
-        let forfeitDurable = adoptionForfeited || identityReset
+        // post-erasure forfeit could not confirm. A skipped reset proves
+        // nothing — `identityReset` is a placeholder `true` there — so the
+        // forfeit must have been confirmed on its own.
+        let forfeitDurable = adoptionForfeited || (resetIdentity && identityReset)
         let cleanupPending = !(identityReset && subscriptionCleared && forfeitDurable)
         cleanupState?.setPending(cleanupPending)
         return DataErasureResult(
