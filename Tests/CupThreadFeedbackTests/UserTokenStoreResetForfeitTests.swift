@@ -234,19 +234,66 @@ struct UserTokenStoreResetForfeitTests {
         )
     }
 
-    @Test func forfeitAccountIsNamespacedPerAppKeyAndTrimmedLikeScopedKey() {
-        // The tombstone account sits next to the scoped account (never
-        // colliding with it) and trims the app key exactly like
+    @Test func forfeitTombstonesLiveInTheirOwnServiceAndTrimLikeScopedKeys() {
+        // Tombstones must never share an account with a scoped token: app
+        // keys may contain dots, so `app_x`'s tombstone would otherwise equal
+        // `app_x.legacyAdopted`'s token account (CodeRabbit finding on #664).
+        // A dedicated service makes the two namespaces disjoint by
+        // construction, and the account still trims like
         // ``UserTokenStore/scopedKey(for:)`` (SEC-22).
         #expect(
-            UserTokenStore.legacyForfeitAccount(for: "app_x")
-                == UserTokenStore.scopedKey(for: "app_x") + ".legacyAdopted"
+            UserTokenStore.legacyForfeitService != KeychainTokenStorage.defaultService,
+            "tombstones must not share the token service"
         )
+        #expect(
+            UserTokenStore.legacyForfeitAccount(for: "app_x")
+                == UserTokenStore.scopedKey(for: "app_x")
+        )
+        // Even though the account matches a scoped account's shape, the
+        // service differs, so a dotted app key cannot alias a tombstone.
         #expect(
             UserTokenStore.legacyForfeitAccount(for: "  app_x ")
                 == UserTokenStore.legacyForfeitAccount(for: "app_x")
         )
-        #expect(UserTokenStore.legacyForfeitAccount(for: "app_x") != UserTokenStore.scopedKey(for: "app_x"))
+    }
+
+    @Test func unconfirmedForfeitTombstoneMakesResetReportFailure() {
+        // The scoped deletion confirms, but the tombstone write does not:
+        // the reset is not durable across a reinstall, so it must report
+        // failure (the caller keeps its cleanup pending) while the
+        // UserDefaults flag still blocks adoption for this install.
+        let legacy = UUID().uuidString.lowercased()
+        let install = makeInstall(legacyGlobalToken: legacy)
+        defer { install.cleanup() }
+
+        let refusingTombstone = RefusingSaveStorageDouble()
+        let store = UserTokenStore(
+            storage: UserDefaultsTokenStorage(
+                userDefaults: install.defaults,
+                key: UserTokenStore.scopedKey(for: install.appKey)
+            ),
+            legacyUserDefaults: install.defaults,
+            legacyKey: UserTokenStore.defaultKey,
+            legacyGlobalStore: UserDefaultsTokenStorage(
+                userDefaults: install.keychainStandIn,
+                key: ScopedInstall.globalLegacyKey
+            ),
+            adoptionDefaults: install.defaults,
+            adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey),
+            legacyAdoptionForfeitStore: refusingTombstone
+        )
+
+        #expect(!store.reset(), "a reset without a durable tombstone must report failure")
+        #expect(install.defaults.bool(forKey: UserTokenStore.legacyAdoptionFlagKey(for: install.appKey)))
+
+        // This install is still protected: the committed flag blocks adoption.
+        let fresh = store.token
+        #expect(fresh != legacy)
+        // Retrying once the Keychain accepts the tombstone makes the reset
+        // durable and reports success.
+        refusingTombstone.acceptsWrites = true
+        #expect(store.reset())
+        #expect(refusingTombstone.storedValue == "forfeited")
     }
 }
 
@@ -282,6 +329,60 @@ private final class RefusingDeleteStorageDouble: TokenStorage, @unchecked Sendab
 
     @discardableResult
     func deleteConfirmed() -> Bool { false }
+}
+
+/// Storage double that refuses every write until `acceptsWrites` is set,
+/// standing in for a Keychain that cannot confirm the forfeit tombstone
+/// (locked before first unlock).
+private final class RefusingSaveStorageDouble: TokenStorage, @unchecked Sendable {
+    private let lock = NSLock()
+    private var accepting = false
+    private(set) var storedValue: String?
+
+    /// Lets subsequent writes succeed (e.g. the device unlocked).
+    var acceptsWrites: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return accepting
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            accepting = newValue
+        }
+    }
+
+    func load() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedValue
+    }
+
+    func save(_ token: String) {
+        _ = saveConfirmed(token)
+    }
+
+    @discardableResult
+    func saveConfirmed(_ token: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard accepting else { return false }
+        storedValue = token
+        return true
+    }
+
+    func delete() {
+        lock.lock()
+        defer { lock.unlock() }
+        storedValue = nil
+    }
+
+    @discardableResult
+    func deleteConfirmed() -> Bool {
+        delete()
+        return true
+    }
 }
 
 /// Storage double whose reads never confirm, standing in for an item that is

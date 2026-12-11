@@ -170,7 +170,7 @@ public final class UserTokenStore: @unchecked Sendable {
             adoptionDefaults: .standard,
             adoptionFlagKey: UserTokenStore.legacyAdoptionFlagKey(for: appKey),
             legacyAdoptionForfeitStore: KeychainTokenStorage(
-                service: KeychainTokenStorage.defaultService,
+                service: UserTokenStore.legacyForfeitService,
                 account: UserTokenStore.legacyForfeitAccount(for: appKey)
             )
         )
@@ -209,14 +209,18 @@ public final class UserTokenStore: @unchecked Sendable {
         "\(defaultKey).\(AppKeyGrammar.normalized(appKey)).legacyAdopted"
     }
 
-    /// The Keychain account holding a scoped store's durable adoption-forfeit
-    /// tombstone (issue #648). Sits next to the store's own scoped account
-    /// under the same service, so it shares the Keychain's persistence
-    /// lifetime — on iOS, visionOS, and tvOS it survives uninstall/reinstall
-    /// exactly like ``legacyGlobalStore``'s item, which is the lifetime the
-    /// forfeiture must outlive.
+    /// The Keychain service holding scoped stores' adoption-forfeit
+    /// tombstones (issue #648). A dedicated service keeps tombstone accounts
+    /// disjoint from scoped token accounts: app keys may contain dots, so
+    /// `app_x`'s tombstone and `app_x.legacyAdopted`'s token would otherwise
+    /// share an account (CodeRabbit finding on #664). Tombstones still live in
+    /// the Keychain, so they survive uninstall/reinstall like the global item.
+    static let legacyForfeitService = "\(KeychainTokenStorage.defaultService).legacyForfeit"
+
+    /// The Keychain account holding a scoped store's forfeit tombstone,
+    /// trimmed exactly like ``scopedKey(for:)`` (SEC-22).
     static func legacyForfeitAccount(for appKey: String) -> String {
-        "\(scopedKey(for: appKey)).legacyAdopted"
+        "\(defaultKey).\(AppKeyGrammar.normalized(appKey))"
     }
 
     /// Value stored in the forfeit tombstone. Its presence — not its content —
@@ -250,8 +254,10 @@ public final class UserTokenStore: @unchecked Sendable {
     /// ``UserTokenStore/shared`` keep access.
     ///
     /// - Returns: `true` if the backing store successfully deleted the token
-    ///   or confirmed no token was present; `false` if the deletion failed
-    ///   (e.g. locked Keychain).
+    ///   (or confirmed no token was present) **and** a scoped store's
+    ///   cross-reinstall forfeit tombstone was stored; `false` if either
+    ///   failed (e.g. locked Keychain), so the caller keeps its cleanup
+    ///   pending and retries.
     @discardableResult
     public func reset() -> Bool {
         Self.processLock.lock()
@@ -266,8 +272,12 @@ public final class UserTokenStore: @unchecked Sendable {
             // pre-reset ephemeral one (issue #567). A failed reset keeps
             // both, because the run they belong to is still unresolved.
             removeLegacyPlaintextIfOwned()
-            forfeitLegacyAdoption()
             Self.ephemeralMemo.drop(forKey: ephemeralMemoKey)
+            // The deletion and the forfeit tombstone are separate Keychain
+            // calls: if the tombstone write fails, the reset is not durable
+            // across a reinstall and must report failure so the caller keeps
+            // its cleanup pending and retries (CodeRabbit finding on #664).
+            return forfeitLegacyAdoption()
         }
         return confirmed
     }
@@ -468,15 +478,18 @@ public final class UserTokenStore: @unchecked Sendable {
     /// `UserDefaults` flag keeps the contract for this install; the Keychain
     /// tombstone keeps it across uninstall/reinstall on iOS, visionOS, and
     /// tvOS, where `UserDefaults` does not survive but the Keychain does.
-    /// Best-effort: a tombstone write the Keychain could not confirm still
-    /// commits the `UserDefaults` flag, which covers the current install.
-    private func forfeitLegacyAdoption() {
+    ///
+    /// - Returns: `true` when the forfeit is durable (no tombstone store
+    ///   backs this store, or the write was confirmed). `false` means the
+    ///   `UserDefaults` flag was committed but the cross-reinstall tombstone
+    ///   is missing; ``reset()`` then reports failure so the caller retries.
+    @discardableResult
+    private func forfeitLegacyAdoption() -> Bool {
         if let adoptionDefaults, let adoptionFlagKey {
             adoptionDefaults.set(true, forKey: adoptionFlagKey)
         }
-        if let legacyAdoptionForfeitStore {
-            _ = legacyAdoptionForfeitStore.saveConfirmed(Self.legacyForfeitMarker)
-        }
+        guard let legacyAdoptionForfeitStore else { return true }
+        return legacyAdoptionForfeitStore.saveConfirmed(Self.legacyForfeitMarker)
     }
 
     private func removeLegacyPlaintextIfOwned() {
