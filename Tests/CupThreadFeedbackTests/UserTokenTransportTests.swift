@@ -43,12 +43,12 @@ enum AuthenticatedEndpoint: String, CaseIterable, Sendable {
         case .uploadSessionSlotPut:
             return try encodeJSON([
                 "uploadId": "upl-1",
-                "clientFileId": "file-1",
-                "filename": "f.png",
-                "contentType": "image/png",
-                "sizeBytes": 2,
+                "status": "uploaded",
                 "stored": true,
-                "downloadUrl": "https://\(UserTokenTransportTests.host)/f.png"
+                "filename": "f.png",
+                "mimeType": "image/png",
+                "size": 2,
+                "sha256": "abc"
             ])
         case .fetchFeatureRequests:
             return try encodeJSON(["requests": [String](), "total": 0])

@@ -253,3 +253,10 @@
 
 /* issue #656: erasure refused because the identity storage could not be read */
 "cupthread.error.identity_storage_inaccessible" = "Data erasure couldn't be completed: the device's secure storage couldn't be read. Nothing was sent or deleted — unlock your device and try again.";
+
+/* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
+"cupthread.error.replayed_signature" = "This payment update was already applied. Sign a new request if you need to send another update.";
+"cupthread.error.user_token_identity_mismatch" = "This account is linked to a different device profile. Re-link your account and try again.";
+"cupthread.error.already_linked" = "This device profile is already linked to another account.";
+"cupthread.error.upload_slot_busy" = "Another upload is already in progress for this session. Please wait a moment and try again.";
+"cupthread.error.upload_isolate_busy" = "The upload server is busy right now. Please wait a moment and try again.";

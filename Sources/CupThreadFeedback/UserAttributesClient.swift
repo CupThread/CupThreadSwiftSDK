@@ -198,11 +198,30 @@ extension FeedbackClient {
     /// Signature timestamps come from the device clock corrected by the
     /// server-time offset the client learns from response `Date` headers
     /// (API-19), so a device whose clock is off never signs with a timestamp
-    /// outside the server's ±300 s freshness window. When the server still
-    /// rejects a signature as stale (`401 stale_signature`), the client
-    /// refreshes the offset from the failing response and re-signs with the
-    /// corrected clock, retrying exactly once; an `invalid_signature` failure
-    /// (a mismatched secret — time cannot fix it) is never retried.
+    /// outside the server's ±300 s freshness window. Each verified
+    /// `(userToken, timestamp, signature)` tuple is single-use (CupThread/SaaS#1638):
+    /// replaying an already-applied payload answers HTTP 409
+    /// `replayed_signature` (``FeedbackClientError/replayedSignature(message:requestId:)``)
+    /// and writes nothing — it is never retried automatically; to send another
+    /// update, call this method again so the SDK signs a fresh payload with a
+    /// new timestamp. When the server rejects a signature as stale
+    /// (`401 stale_signature`), the client refreshes the offset from the
+    /// failing response and re-signs with the corrected clock, retrying
+    /// exactly once; an `invalid_signature` failure (a mismatched secret —
+    /// time cannot fix it) is never retried.
+    ///
+    /// Signed-in callers whose Clerk session is linked to a different
+    /// end-user profile than `userToken` (or when ownership changes
+    /// concurrently) receive HTTP 409 `user_token_identity_mismatch`
+    /// (``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``)
+    /// on both signed and unsigned writes (CupThread/SaaS#1599). This is a
+    /// recoverable link-state conflict: call
+    /// ``FeedbackClient/linkEndUser(sessionToken:userToken:)`` with the
+    /// current `userToken` (which rebinds and merges unclaimed anonymous
+    /// activity in one transaction, CupThread/SaaS#1613), then retry the
+    /// write. Do not retry in an unbounded loop — if re-linking throws
+    /// ``FeedbackClientError/alreadyLinked(message:requestId:)``, the profile
+    /// belongs to a different account.
     ///
     /// The endpoint is rate limited per client IP (60 requests/minute), so a
     /// single HTTP 429 is retried once after a short backoff — bursts of
@@ -245,7 +264,16 @@ extension FeedbackClient {
     ///   ``FeedbackClientError/paymentAttributesRequireSignature(message:requestId:)``,
     ///   ``FeedbackClientError/sdkSigningSecretNotConfigured(message:requestId:)``,
     ///   ``FeedbackClientError/invalidSignature(message:requestId:)``,
-    ///   ``FeedbackClientError/staleSignature(message:requestId:)``, the
+    ///   ``FeedbackClientError/staleSignature(message:requestId:)``,
+    ///   ``FeedbackClientError/replayedSignature(message:requestId:)``
+    ///   (HTTP 409 `replayed_signature` — single-use payload already applied;
+    ///   not retried automatically),
+    ///   ``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``
+    ///   (HTTP 409 `user_token_identity_mismatch` — recoverable via
+    ///   ``FeedbackClient/linkEndUser(sessionToken:userToken:)`` then retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   (HTTP 503 SEC-95 — honor ``FeedbackClientError/retryAfter`` with
+    ///   backoff), the
     ///   reserved-plan validation error
     ///   ``FeedbackClientError/reservedPlanValue(message:requestId:)``, and
     ///   the value-bounds validation error
@@ -331,7 +359,16 @@ extension FeedbackClient {
     ///   ``FeedbackClientError/paymentAttributesRequireSignature(message:requestId:)``,
     ///   ``FeedbackClientError/sdkSigningSecretNotConfigured(message:requestId:)``,
     ///   ``FeedbackClientError/invalidSignature(message:requestId:)``,
-    ///   ``FeedbackClientError/staleSignature(message:requestId:)``, the
+    ///   ``FeedbackClientError/staleSignature(message:requestId:)``,
+    ///   ``FeedbackClientError/replayedSignature(message:requestId:)``
+    ///   (HTTP 409 `replayed_signature` — single-use payload already applied;
+    ///   not retried automatically),
+    ///   ``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``
+    ///   (HTTP 409 `user_token_identity_mismatch` — recoverable via
+    ///   ``FeedbackClient/linkEndUser(sessionToken:userToken:)`` then retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   (HTTP 503 SEC-95 — honor ``FeedbackClientError/retryAfter`` with
+    ///   backoff), the
     ///   reserved-plan validation error
     ///   ``FeedbackClientError/reservedPlanValue(message:requestId:)``,
     ///   ``FeedbackClientError/attributeNotClearable(attribute:)`` when
@@ -388,7 +425,10 @@ extension FeedbackClient {
     ///   ``FeedbackClientError/paymentAttributesRequireSignature(message:requestId:)``,
     ///   ``FeedbackClientError/sdkSigningSecretNotConfigured(message:requestId:)``,
     ///   ``FeedbackClientError/invalidSignature(message:requestId:)``, and
-    ///   ``FeedbackClientError/staleSignature(message:requestId:)``.
+    ///   ``FeedbackClientError/staleSignature(message:requestId:)``,
+    ///   ``FeedbackClientError/replayedSignature(message:requestId:)``,
+    ///   ``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``,
+    ///   and ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``.
     public func updateUserAttributes(
         userToken: String,
         signingSecret: String? = nil

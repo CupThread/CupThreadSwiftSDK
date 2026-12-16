@@ -24,14 +24,15 @@ struct FeedbackUploadRelativeURLQueryTests {
         ]]
     ]
 
+    /// Live `UploadedFileResponse` shape (no `downloadUrl`; issue #643).
     private let uploadedJSON: [String: Any] = [
         "uploadId": "upl-1",
-        "clientFileId": "file-1",
-        "filename": "f.png",
-        "contentType": "image/png",
-        "sizeBytes": 5,
+        "status": "uploaded",
         "stored": true,
-        "downloadUrl": "/api/v1/uploads/upl-1/download?token=secret_token"
+        "filename": "f.png",
+        "mimeType": "image/png",
+        "size": 5,
+        "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     ]
 
     @Test func uploadURLPreservesQueryParametersOnRelativePaths() throws {
@@ -74,14 +75,20 @@ struct FeedbackUploadRelativeURLQueryTests {
         #expect(!bareUnwrapped.absoluteString.contains("%3F"))
     }
 
-    @Test func relativeSlotAndDownloadURLPreserveQueryStringDuringUpload() async throws {
+    @Test func relativeSlotAndLegacyDownloadURLPreserveQueryStringDuringUpload() async throws {
+        // Synthetic legacy `downloadUrl` compatibility case: current deployments
+        // omit `downloadUrl`, so only this test injects one to exercise query
+        // preservation across the legacy path (issue #643).
+        var legacyUploadedJSON = uploadedJSON
+        legacyUploadedJSON["downloadUrl"] = "/api/v1/uploads/upl-1/download?token=secret_token"
+
         let capturedRequests = CaptureBox<[URLRequest]>()
-        MockURLProtocol.setHandler(forHost: host) { [sessionJSON, uploadedJSON] request in
+        MockURLProtocol.setHandler(forHost: host) { [sessionJSON, legacyUploadedJSON] request in
             capturedRequests.value = (capturedRequests.value ?? []) + [request]
             if request.url?.path == "/api/v1/uploads/sessions" {
                 return (makeHTTPResponse(status: 201), try encodeJSON(sessionJSON))
             }
-            return (makeHTTPResponse(status: 200), try encodeJSON(uploadedJSON))
+            return (makeHTTPResponse(status: 200), try encodeJSON(legacyUploadedJSON))
         }
         defer { MockURLProtocol.setHandler(forHost: host, nil) }
 

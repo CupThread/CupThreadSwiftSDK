@@ -35,13 +35,12 @@ struct FeedbackUploadStreamingTests {
 
     private let uploadedJSON: [String: Any] = [
         "uploadId": "upl-stream-1",
-        "clientFileId": "file-1",
-        "filename": "f.txt",
-        "contentType": "text/plain",
-        "sizeBytes": 4,
-        "sha256": "abc",
+        "status": "uploaded",
         "stored": true,
-        "downloadUrl": "https://example.com/f.txt"
+        "filename": "f.txt",
+        "mimeType": "text/plain",
+        "size": 4,
+        "sha256": "abc"
     ]
 
     /// Session-creation + upload-flow handler capturing every request in
@@ -147,8 +146,9 @@ struct FeedbackUploadStreamingTests {
 
         #expect(attachment.uploadId == "upl-stream-1")
         #expect(attachment.key == "upl-stream-1")
+        #expect(attachment.mimeType == "text/plain")
         #expect(attachment.size == 4)
-        #expect(attachment.url == URL(string: "https://example.com/f.txt"))
+        #expect(attachment.url == baseURL.appending(path: "/api/v1/uploads/upl-stream-1"))
     }
 
     @Test func fileUploadRejectsOversizedFileWithoutTransport() async throws {

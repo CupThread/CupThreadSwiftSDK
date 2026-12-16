@@ -55,6 +55,11 @@ struct ErrorDescriptionLocalizationTests {
         "cupthread.error.too_many_attachments",
         "cupthread.error.invalid_input",
         "cupthread.error.invalid_identity_token",
+        "cupthread.error.replayed_signature",
+        "cupthread.error.user_token_identity_mismatch",
+        "cupthread.error.already_linked",
+        "cupthread.error.upload_slot_busy",
+        "cupthread.error.upload_isolate_busy",
         "cupthread.attachment.oversized",
         "cupthread.attachment.unprocessable",
         "cupthread.attachment.unsupported_type"
@@ -136,6 +141,15 @@ struct ErrorDescriptionLocalizationTests {
             .invalidIdentityToken,
             "cupthread.error.invalid_identity_token"
         )
+    }
+
+    @Test func apiSync2026ErrorDescriptionsResolveThroughCatalog() {
+        assertResolvesThroughCatalog(.replayedSignature(), "cupthread.error.replayed_signature")
+        assertResolvesThroughCatalog(.userTokenIdentityMismatch(), "cupthread.error.user_token_identity_mismatch")
+        assertResolvesThroughCatalog(.alreadyLinked(), "cupthread.error.already_linked")
+        assertResolvesThroughCatalog(.uploadSlotBusy(), "cupthread.error.upload_slot_busy")
+        assertResolvesThroughCatalog(.uploadIsolateBusy(retryAfter: 5), "cupthread.error.upload_isolate_busy")
+        assertResolvesThroughCatalog(.serviceUnavailable(retryAfter: 5), "cupthread.error.http_server_busy")
     }
 
     /// Issue #266 acceptance: a typed `.rateLimited` and an

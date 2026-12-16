@@ -138,6 +138,7 @@ extension FeedbackClient {
         let statusCode = httpResponse.statusCode
         guard !accepted.contains(statusCode) else { return }
         let requestId = httpResponse.cupthreadRequestID
+        let retryAfter = RetryAfterParser.interval(from: httpResponse)
         let envelope = try? decoder.decode(APIErrorEnvelope.self, from: data)
         let message = envelope?.error ?? String(data: data, encoding: .utf8) ?? "Unknown error"
 
@@ -153,47 +154,53 @@ extension FeedbackClient {
             code: envelope?.code,
             envelopeMessage: envelope?.error,
             fieldErrors: envelope?.details?.fieldErrors,
+            retryAfter: retryAfter,
             requestId: requestId
         ) {
             throw typed
         }
 
         if mapsPermissionErrors {
-            switch statusCode {
-            case 401:
-                // The endpoint requires an identity the anonymous SDK user
-                // cannot present (e.g. anonymous voting disabled).
+            if statusCode == 401 {
                 throw FeedbackClientError.authenticationRequired
-            case 403:
-                // The server's permission policy rejected the action (e.g.
-                // anonymous feedback disabled, platform not allow-listed).
+            }
+            if statusCode == 403 {
                 throw FeedbackClientError.forbidden(message: envelope?.error, requestId: requestId)
-            default:
-                break
             }
         }
 
+        throw Self.fallbackStatusError(
+            statusCode: statusCode,
+            envelopeError: envelope?.error,
+            rawMessage: message,
+            retryAfter: retryAfter,
+            requestId: requestId
+        )
+    }
+
+    private static func fallbackStatusError(
+        statusCode: Int,
+        envelopeError: String?,
+        rawMessage: String,
+        retryAfter: TimeInterval?,
+        requestId: String?
+    ) -> FeedbackClientError {
         switch statusCode {
         case 429:
-            // Per-client-IP rate limiting (votes, uploads, PUT /user, search).
-            throw FeedbackClientError.rateLimited(message: envelope?.error, requestId: requestId)
+            return .rateLimited(message: envelopeError, requestId: requestId)
         case 415:
-            // Upload media policy: SVG rejected, declared MIME must match
-            // magic bytes; only PNG, JPEG, WebP, and GIF are accepted.
-            throw FeedbackClientError.unsupportedMediaType(message: envelope?.error, requestId: requestId)
+            return .unsupportedMediaType(message: envelopeError, requestId: requestId)
         case 413:
-            throw FeedbackClientError.payloadTooLarge(message: envelope?.error, requestId: requestId)
+            return .payloadTooLarge(message: envelopeError, requestId: requestId)
+        case 503:
+            return .serviceUnavailable(message: envelopeError, retryAfter: retryAfter, requestId: requestId)
         default:
-            throw FeedbackClientError.unexpectedStatus(code: statusCode, message: message, requestId: requestId)
+            return .unexpectedStatus(code: statusCode, message: rawMessage, requestId: requestId)
         }
     }
 
-    /// Throws the caller's mapped missing-resource error when `statusCode` is
-    /// 404 and the decoded body is the API's documented error envelope with a
-    /// non-empty message — the only shape that means "this resource does not
-    /// exist". Returns silently for router-fallback `404`s (text/plain, empty
-    /// body, JSON without an `error` string), leaving them with `validateResponse`,
-    /// and when no mapping was requested.
+    /// Throws the caller's mapped missing-resource error on a documented 404
+    /// JSON envelope; router fallbacks stay on `validateResponse`.
     private func throwMappedResourceNotFound(
         statusCode: Int,
         envelope: APIErrorEnvelope?,
@@ -206,15 +213,12 @@ extension FeedbackClient {
         throw mapResourceNotFound(envelopeMessage, requestId)
     }
 
-    /// Records the response's `Date` header as a server-clock observation
-    /// (API-19), so signed payment-attribute reports correct for device
-    /// clock skew. No-op when the header is absent or unparseable.
+    /// Records the response's `Date` header as a server-clock observation (API-19).
     private func observeServerClock(_ httpResponse: HTTPURLResponse) {
         if let serverDate = httpResponse.cupthreadServerDate {
             serverClock.record(serverDate: serverDate)
         }
     }
-
 }
 
 // MARK: - Shared trimming helpers
@@ -237,22 +241,9 @@ extension Array where Element == String {
 // MARK: - Shared query building
 
 extension URLComponents {
-    /// Assigns `queryItems` and then percent-encodes the one character
-    /// `URLComponents` leaves ambiguous: a literal `+` (#601). Foundation
-    /// encodes query values per RFC 3986 — a space becomes `%20` and `+` is
-    /// a legal, literal query character, so `queryItems` emits `+` raw. The
-    /// API server reads query parameters with form-decoding semantics
-    /// (Hono's `c.req.query`, like `URLSearchParams`), which rewrites every
-    /// `+` to a space *before* percent-decoding, silently corrupting values:
-    /// a search for `"C++"` reaches the server as `"C"`. `%2B` means a
-    /// literal plus under both conventions, and `URLComponents` never emits
-    /// `+` as the encoding of anything (an already-encoded `%2B` survives
-    /// untouched), so every `+` remaining after the assignment is a literal
-    /// from a supplied value and can be rewritten unconditionally.
-    ///
-    /// Route every `queryItems` assignment through this helper — values that
-    /// cannot contain `+` today (base64url cursors and tokens) are safe only
-    /// by the server's alphabet, not by encoding design.
+    /// Assigns `queryItems` and percent-encodes literal `+` to `%2B` (#601)
+    /// so form-decoding servers (`c.req.query`) preserve `+` instead of turning
+    /// it into a space. Route every `queryItems` assignment through this helper.
     mutating func setQueryItemsEncodingPlus(_ items: [URLQueryItem]) {
         queryItems = items
         percentEncodedQuery = percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")

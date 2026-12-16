@@ -14,13 +14,12 @@ struct FeedbackUploadSizeLimitsTests {
 
     private let uploadedJSON: [String: Any] = [
         "uploadId": "upl-limit-1",
-        "clientFileId": "file-1",
-        "filename": "f.txt",
-        "contentType": "text/plain",
-        "sizeBytes": 4,
-        "sha256": "abc",
+        "status": "uploaded",
         "stored": true,
-        "downloadUrl": "https://example.com/f.txt"
+        "filename": "f.txt",
+        "mimeType": "text/plain",
+        "size": 4,
+        "sha256": "abc"
     ]
 
     private func makeSessionJSON(

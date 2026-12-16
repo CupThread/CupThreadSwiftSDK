@@ -254,3 +254,10 @@
 
 /* issue #656: erasure refused because the identity storage could not be read */
 "cupthread.error.identity_storage_inaccessible" = "データの消去を完了できませんでした:デバイスのセキュアストレージを読み取れませんでした。送信も削除も何も行われていません。デバイスのロックを解除して、もう一度お試しください。";
+
+/* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
+"cupthread.error.replayed_signature" = "この支払い情報の更新はすでに適用されています。別の更新を送信する場合は、新しく署名したリクエストを使用してください。";
+"cupthread.error.user_token_identity_mismatch" = "このアカウントは別のデバイスプロフィールにリンクされています。アカウントを再リンクしてからもう一度お試しください。";
+"cupthread.error.already_linked" = "このデバイスプロフィールはすでに別のアカウントにリンクされています。";
+"cupthread.error.upload_slot_busy" = "このセッションでは別のアップロードが進行中です。しばらく待ってからもう一度お試しください。";
+"cupthread.error.upload_isolate_busy" = "現在アップロードサーバーが混み合っています。しばらく待ってからもう一度お試しください。";

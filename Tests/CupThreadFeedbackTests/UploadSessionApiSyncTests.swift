@@ -34,10 +34,12 @@ struct UploadSessionApiSyncTests {
     private func uploadedJSON(uploadID: String) -> [String: Any] {
         [
             "uploadId": uploadID,
-            "clientFileId": "file-\(uploadID)",
-            "contentType": "image/png",
-            "sizeBytes": 4,
-            "stored": true
+            "status": "uploaded",
+            "stored": true,
+            "filename": "file-\(uploadID).png",
+            "mimeType": "image/png",
+            "size": 4,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ]
     }
 

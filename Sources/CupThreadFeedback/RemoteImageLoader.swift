@@ -32,10 +32,12 @@ struct RemoteImageServiceUnavailable: Error, Equatable {
     let retryAfter: TimeInterval?
 }
 
-/// Parses the documented numeric `Retry-After` value used by the image API.
+/// Parses numeric `Retry-After` headers (seconds, capped at one hour) used by
+/// the CupThread API on HTTP 503 responses.
 enum RetryAfterParser {
     static func interval(from response: HTTPURLResponse) -> TimeInterval? {
-        guard let rawValue = response.value(forHTTPHeaderField: "Retry-After"),
+        guard let rawValue = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
               let interval = Double(rawValue),
               interval.isFinite,
               interval >= 0

@@ -59,8 +59,14 @@ extension FeedbackClient {
     ///   paging fields.
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when
     ///   `userToken` is blank or whitespace-only (rejected locally, before
-    ///   any network round trip) or when anonymous access is disabled for the
-    ///   app (HTTP 401),
+    ///   any network round trip), when anonymous access is disabled for the
+    ///   app (HTTP 401), or when a presented Clerk session belongs to a banned,
+    ///   locked, or deleted account (SEC-94 — treat as a terminal sign-in-state
+    ///   error and discard the stored session),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session because server-side
+    ///   authentication configuration is unavailable (HTTP 503, SEC-95 — honor
+    ///   ``FeedbackClientError/retryAfter`` with backoff),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` — no current
     ///   server state answers it on this operation; the generic permission
     ///   mapping is kept for deploy skew (pre-convention servers answered a
@@ -138,28 +144,47 @@ extension FeedbackClient {
     ///   - id: The stable request id (as returned by ``fetchFeatureRequests(userToken:limit:offset:versionId:query:cursor:)``
     ///     or in push/deep-link payloads).
     ///   - userToken: Optional stable UUID string identifying this user.
+    ///   - appKey: Optional public app key scoping the lookup to a specific
+    ///     portal (CupThread/SaaS#1649). When supplied and `id` does not belong
+    ///     to that app, the server answers the same uniform 404
+    ///     (``FeedbackClientError/featureRequestNotFound(message:requestId:)``)
+    ///     so cross-app deep links never render foreign content; anonymous
+    ///     responses are also cached per `appKey`. Omit or pass `nil` to
+    ///     preserve legacy unscoped deep-link behavior. Blank or
+    ///     whitespace-only values are dropped; non-empty values violating
+    ///     `AppKeyGrammar` throw ``FeedbackClientError/invalidInput(field:)``
+    ///     naming `"appKey"` locally before any network round trip.
     /// - Returns: The matching feature request.
     /// - Throws: ``FeedbackClientError/featureRequestNotFound(message:requestId:)``
     ///   when the server answers HTTP 404 with the documented JSON error
-    ///   envelope (the request does not exist, is unapproved, or belongs to
-    ///   an app with public access disabled), or locally with no request
-    ///   sent when `id` cannot be a valid feature-request id (empty,
-    ///   whitespace-padded to nothing, or containing path/query/percent
-    ///   characters — deep-link ids are untrusted input),
+    ///   envelope (the request does not exist, is unapproved, does not belong
+    ///   to `appKey`, or belongs to an app with public access disabled), or
+    ///   locally with no request sent when `id` cannot be a valid
+    ///   feature-request id (empty, whitespace-padded to nothing, or containing
+    ///   path/query/percent characters — deep-link ids are untrusted input),
+    ///   ``FeedbackClientError/invalidInput(field:)`` naming `"appKey"` when a
+    ///   non-empty `appKey` violates the app-key grammar,
     ///   ``FeedbackClientError/unexpectedStatus(code:message:requestId:)``
     ///   when a 404 arrives *without* the JSON envelope (router fallback,
     ///   deploy skew, or a wrong `baseURL` — distinguishable from a real
     ///   missing request),
-    ///   ``FeedbackClientError/authenticationRequired`` or
-    ///   ``FeedbackClientError/forbidden(message:requestId:)`` when anonymous access
-    ///   is disabled for the app (HTTP 401/403),
+    ///   ``FeedbackClientError/authenticationRequired`` when anonymous access
+    ///   is disabled for the app or when a presented Clerk session belongs to
+    ///   a banned, locked, or deleted account (HTTP 401, SEC-94 — discard the
+    ///   stored session),
+    ///   ``FeedbackClientError/forbidden(message:requestId:)`` when the
+    ///   server's permission policy rejects the read (HTTP 403),
     ///   ``FeedbackClientError/rateLimited(message:requestId:)`` when the per-client-IP
     ///   rate limit is exceeded (HTTP 429),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session (HTTP 503,
+    ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
     ///   or ``FeedbackClientError/invalidResponse`` when a success body or
     ///   any other response cannot be decoded.
     public func fetchFeatureRequest(
         id: String,
-        userToken: String? = nil
+        userToken: String? = nil,
+        appKey: String? = nil
     ) async throws -> FeatureRequestItem {
         let trimmedID = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard FeatureRequestIDGrammar.isValid(trimmedID) else {
@@ -169,7 +194,23 @@ extension FeedbackClient {
             throw FeedbackClientError.featureRequestNotFound(message: nil, requestId: nil)
         }
         let identityToken = try validatedUserToken(userToken)
-        let url = configuration.baseURL.appending(path: "/api/v1/feature-requests/\(trimmedID)")
+        let base = configuration.baseURL.appending(path: "/api/v1/feature-requests/\(trimmedID)")
+        let url: URL
+        if let scopedAppKey = appKey?.nilIfEmpty {
+            guard AppKeyGrammar.isValid(scopedAppKey) else {
+                throw FeedbackClientError.invalidInput(field: "appKey")
+            }
+            guard var components = URLComponents(url: base, resolvingAgainstBaseURL: true) else {
+                throw FeedbackClientError.invalidResponse
+            }
+            components.setQueryItemsEncodingPlus([URLQueryItem(name: "appKey", value: scopedAppKey)])
+            guard let scopedURL = components.url else {
+                throw FeedbackClientError.invalidResponse
+            }
+            url = scopedURL
+        } else {
+            url = base
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         try applyCorrelationHeaders(userToken: identityToken, requestID: nextRequestID(), to: &request)
@@ -196,17 +237,20 @@ extension FeedbackClient {
         return try decodeSuccess(FeatureRequestResponse.self, from: data).request
     }
 
-    /// Fetches a single feature request by its id (alias for ``fetchFeatureRequest(id:userToken:)``).
+    /// Fetches a single feature request by its id (alias for ``fetchFeatureRequest(id:userToken:appKey:)``).
     ///
     /// - Parameters:
     ///   - id: The stable request id.
     ///   - userToken: Optional stable UUID string identifying this user.
+    ///   - appKey: Optional public app key scoping the lookup to a specific
+    ///     portal (CupThread/SaaS#1649).
     /// - Returns: The matching feature request.
     public func getFeatureRequest(
         id: String,
-        userToken: String? = nil
+        userToken: String? = nil,
+        appKey: String? = nil
     ) async throws -> FeatureRequestItem {
-        try await fetchFeatureRequest(id: id, userToken: userToken)
+        try await fetchFeatureRequest(id: id, userToken: userToken, appKey: appKey)
     }
 
     /// Submits a new feature request. It will be pending until approved by an admin.

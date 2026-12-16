@@ -4,8 +4,11 @@ import Testing
 
 // MARK: - Download-URL host policy over the real upload path (SEC-8)
 
-/// End-to-end contract over the real upload flow: a hostile or buggy upload PUT
-/// response must never plant an off-origin `downloadUrl` on
+/// Legacy `downloadUrl` compatibility + SEC-32 origin-guard coverage over the
+/// real upload path (SEC-8, issue #643): current `UploadedFileResponse`
+/// deployments do not serve `downloadUrl`, so these tests inject a synthetic
+/// legacy `downloadUrl` field onto the live receipt shape to ensure a hostile
+/// or legacy upload PUT response can never plant an off-origin URL on
 /// ``FeedbackAttachment/url``, while legitimate same-registrable CDN hosts keep
 /// working. The host-level unit matrix lives in ``DownloadHostValidationTests``.
 @Suite("FeedbackUploadDownloadHostPolicy", .serialized)
@@ -31,14 +34,16 @@ struct FeedbackUploadDownloadHostTests {
         ]]
     ]
 
+    /// Live `UploadedFileResponse` base shape; individual tests below inject a
+    /// synthetic legacy `downloadUrl` to exercise the SEC-32 origin guard (#643).
     private let uploadedJSON: [String: Any] = [
         "uploadId": "upl-1",
-        "clientFileId": "file-1",
-        "filename": "f.png",
-        "contentType": "image/png",
-        "sizeBytes": 5,
+        "status": "uploaded",
         "stored": true,
-        "downloadUrl": "https://example.com/f.png"
+        "filename": "f.png",
+        "mimeType": "image/png",
+        "size": 5,
+        "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     ]
 
     @Test func sameRegistrableCDNDownloadURLPropagatesToAttachmentURL() async throws {

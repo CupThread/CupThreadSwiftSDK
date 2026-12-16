@@ -254,3 +254,10 @@
 
 /* issue #656: erasure refused because the identity storage could not be read */
 "cupthread.error.identity_storage_inaccessible" = "Không thể hoàn tất việc xóa dữ liệu: không đọc được bộ lưu trữ bảo mật của thiết bị. Không có gì được gửi hoặc xóa — mở khóa thiết bị và thử lại.";
+
+/* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
+"cupthread.error.replayed_signature" = "Bản cập nhật thanh toán này đã được áp dụng. Hãy ký một yêu cầu mới nếu bạn cần gửi bản cập nhật khác.";
+"cupthread.error.user_token_identity_mismatch" = "Tài khoản này đang được liên kết với một hồ sơ thiết bị khác. Hãy liên kết lại tài khoản của bạn rồi thử lại.";
+"cupthread.error.already_linked" = "Hồ sơ thiết bị này đã được liên kết với một tài khoản khác.";
+"cupthread.error.upload_slot_busy" = "Một tệp tải lên khác đang được tiến hành cho phiên này. Vui lòng đợi một lát rồi thử lại.";
+"cupthread.error.upload_isolate_busy" = "Máy chủ tải lên hiện đang bận. Vui lòng đợi một lát rồi thử lại.";

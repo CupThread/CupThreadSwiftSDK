@@ -8,9 +8,9 @@ extension FeedbackClient {
     /// Coordinates item PUTs across all clients for one upload session.
     ///
     /// The server admits at most one in-flight item per session and answers
-    /// every sibling with HTTP 409 `already_uploaded`. A static actor scopes
-    /// the wait to the session id, so callers may still submit different
-    /// sessions concurrently.
+    /// every sibling with HTTP 409 `upload_slot_busy` (CupThread/SaaS#1533).
+    /// A static actor scopes the wait to the session id, so callers may still
+    /// submit different sessions concurrently.
     private static let uploadRequestGate = UploadSessionRequestGate()
 
     /// Creates an upload session, pre-allocating one slot per file.
@@ -143,7 +143,15 @@ extension FeedbackClient {
     ///   ``FeedbackClientError/rateLimited(message:requestId:)`` (HTTP 429),
     ///   ``FeedbackClientError/uploadSessionExpired(message:requestId:)`` (HTTP 401 `session_expired` /
     ///   `session_invalid_or_expired`), ``FeedbackClientError/uploadSessionInvalid(message:requestId:)``
-    ///   (HTTP 401 `session_invalid` / HTTP 409 lifecycle errors),
+    ///   (HTTP 401 `session_invalid` / HTTP 409 `session_not_pending`, `already_uploaded`,
+    ///   `upload_slots_exhausted` — terminal for that item),
+    ///   ``FeedbackClientError/uploadSlotBusy(message:requestId:)``
+    ///   (HTTP 409 `upload_slot_busy` — another sibling in this session holds the
+    ///   in-flight claim or this request lost its claim lease before settling;
+    ///   retryable after a short backoff),
+    ///   ``FeedbackClientError/uploadIsolateBusy(message:retryAfter:requestId:)``
+    ///   (HTTP 503 `upload_isolate_busy` — server isolate parse budget exhausted;
+    ///   retryable with backoff honoring `retryAfter`),
     ///   ``FeedbackClientError/imageUploadFailed(message:requestId:)``
     ///   (HTTP 500 `image_upload_failed` — an unexpected server-side storage
     ///   failure; retryable), or
@@ -152,7 +160,7 @@ extension FeedbackClient {
     /// - Note: Upload item requests for one session are serialized by the SDK,
     ///   matching the server's one-in-flight-item-per-session policy. Parallel
     ///   callers wait for the active sibling PUT instead of triggering its
-    ///   HTTP 409 `already_uploaded` collision response.
+    ///   HTTP 409 `upload_slot_busy` collision response.
     public func uploadAttachment(
         data: Data,
         contentType: String,
@@ -235,7 +243,15 @@ extension FeedbackClient {
     ///   ``FeedbackClientError/rateLimited(message:requestId:)`` (HTTP 429),
     ///   ``FeedbackClientError/uploadSessionExpired(message:requestId:)`` (HTTP 401 `session_expired` /
     ///   `session_invalid_or_expired`), ``FeedbackClientError/uploadSessionInvalid(message:requestId:)``
-    ///   (HTTP 401 `session_invalid` / HTTP 409 lifecycle errors),
+    ///   (HTTP 401 `session_invalid` / HTTP 409 `session_not_pending`, `already_uploaded`,
+    ///   `upload_slots_exhausted` — terminal for that item),
+    ///   ``FeedbackClientError/uploadSlotBusy(message:requestId:)``
+    ///   (HTTP 409 `upload_slot_busy` — another sibling in this session holds the
+    ///   in-flight claim or this request lost its claim lease before settling;
+    ///   retryable after a short backoff),
+    ///   ``FeedbackClientError/uploadIsolateBusy(message:retryAfter:requestId:)``
+    ///   (HTTP 503 `upload_isolate_busy` — server isolate parse budget exhausted;
+    ///   retryable with backoff honoring `retryAfter`),
     ///   ``FeedbackClientError/imageUploadFailed(message:requestId:)``
     ///   (HTTP 500 `image_upload_failed` — an unexpected server-side storage
     ///   failure; retryable), or
@@ -244,7 +260,7 @@ extension FeedbackClient {
     /// - Note: Upload item requests for one session are serialized by the SDK,
     ///   matching the server's one-in-flight-item-per-session policy. Parallel
     ///   callers wait for the active sibling PUT instead of triggering its
-    ///   HTTP 409 `already_uploaded` collision response.
+    ///   HTTP 409 `upload_slot_busy` collision response.
     public func uploadAttachment(
         fileURL: URL,
         contentType: String,
@@ -318,8 +334,15 @@ extension FeedbackClient {
     ///   it exceeds the slot limit, ``FeedbackClientError/uploaderIdentityRequired(message:requestId:)``
     ///   when no identity could be presented,
     ///   ``FeedbackClientError/uploadSessionExpired(message:requestId:)`` when the upload session
-    ///   expires, ``FeedbackClientError/uploadSessionInvalid(message:requestId:)`` for other session
-    ///   lifecycle failures,
+    ///   expires, ``FeedbackClientError/uploadSessionInvalid(message:requestId:)`` for terminal
+    ///   session lifecycle failures (`session_invalid`, `session_not_pending`,
+    ///   `already_uploaded`, `upload_slots_exhausted`),
+    ///   ``FeedbackClientError/uploadSlotBusy(message:requestId:)`` when another
+    ///   upload holds the session's in-flight claim or the settle lease was lost
+    ///   (HTTP 409 `upload_slot_busy`; retryable with backoff),
+    ///   ``FeedbackClientError/uploadIsolateBusy(message:retryAfter:requestId:)``
+    ///   when the server isolate parse budget is exhausted (HTTP 503
+    ///   `upload_isolate_busy`; retryable honoring `retryAfter`),
     ///   ``FeedbackClientError/dailyStorageQuotaExceeded(message:requestId:)`` when the workspace
     ///   has exceeded its daily upload limit,
     ///   ``FeedbackClientError/imageUploadFailed(message:requestId:)`` when the
@@ -390,8 +413,15 @@ extension FeedbackClient {
     ///   exceeds the slot limit, ``FeedbackClientError/uploaderIdentityRequired(message:requestId:)``
     ///   when no identity could be presented,
     ///   ``FeedbackClientError/uploadSessionExpired(message:requestId:)`` when the upload session
-    ///   expires, ``FeedbackClientError/uploadSessionInvalid(message:requestId:)`` for other session
-    ///   lifecycle failures,
+    ///   expires, ``FeedbackClientError/uploadSessionInvalid(message:requestId:)`` for terminal
+    ///   session lifecycle failures (`session_invalid`, `session_not_pending`,
+    ///   `already_uploaded`, `upload_slots_exhausted`),
+    ///   ``FeedbackClientError/uploadSlotBusy(message:requestId:)`` when another
+    ///   upload holds the session's in-flight claim or the settle lease was lost
+    ///   (HTTP 409 `upload_slot_busy`; retryable with backoff),
+    ///   ``FeedbackClientError/uploadIsolateBusy(message:retryAfter:requestId:)``
+    ///   when the server isolate parse budget is exhausted (HTTP 503
+    ///   `upload_isolate_busy`; retryable honoring `retryAfter`),
     ///   ``FeedbackClientError/dailyStorageQuotaExceeded(message:requestId:)`` when the workspace
     ///   has exceeded its daily upload limit,
     ///   ``FeedbackClientError/imageUploadFailed(message:requestId:)`` when the
@@ -515,8 +545,9 @@ extension FeedbackClient {
         try validateResponse(httpResponse, data: data, accepted: [200])
     }
 
-    /// Decodes the finalized upload object leniently, falling back to
-    /// slot/local facts for anything the server omits.
+    /// Decodes the documented `UploadedFileResponse` receipt leniently (#643),
+    /// preferring server-authoritative `mimeType`, `size`, `filename`, and
+    /// `uploadId` over local/slot fallbacks whenever present.
     private func finalizedAttachment(
         from responseData: Data,
         contentType: String,
@@ -524,16 +555,9 @@ extension FeedbackClient {
         fallbackSize: Int,
         filename: String?
     ) -> FeedbackAttachment {
-        struct UploadedFile: Decodable, Sendable {
-            let uploadId: String?
-            let filename: String?
-            let contentType: String?
-            let sizeBytes: Int?
-            let downloadUrl: String?
-        }
         let uploaded = try? decoder.decode(UploadedFile.self, from: responseData)
         let uploadId = uploaded?.uploadId ?? slot.uploadId
-        let mimeType = uploaded?.contentType ?? contentType
+        let mimeType = uploaded?.mimeType ?? contentType
         let resolvedDownload = resolvedDownloadURL(from: uploaded?.downloadUrl)
         let defaultUploadURL = (try? uploadURL(from: slot.uploadUrl)) ??
             configuration.baseURL.appending(path: "/api/v1/uploads")
@@ -545,7 +569,7 @@ extension FeedbackClient {
             url: resolvedDownload ?? defaultUploadURL,
             filename: uploaded?.filename ?? filename ?? slot.clientFileId,
             mimeType: mimeType,
-            size: uploaded?.sizeBytes ?? fallbackSize
+            size: uploaded?.size ?? fallbackSize
         )
     }
 
@@ -654,7 +678,9 @@ extension FeedbackClient {
         return candidate
     }
 
-    /// Validates an untrusted `downloadUrl` string returned by an upload PUT response:
+    /// Validates an untrusted legacy `downloadUrl` string if an older deployment
+    /// includes one on an upload PUT response (current `UploadedFileResponse`
+    /// deployments omit `downloadUrl` altogether — issue #643):
     /// - Accepts relative paths resolved against `configuration.baseURL`.
     /// - Accepts absolute `http`/`https` URLs whose host matches `configuration.baseURL.host`
     ///   or shares its registrable domain (e.g. CDN subdomains or the apex of the
@@ -668,13 +694,20 @@ extension FeedbackClient {
         sameOriginURL(downloadUrl, hostPolicy: isAllowedDownloadHost)
     }
 
-    /// Maps upload session lifecycle error envelopes on PUT (API-13):
-    /// session expiry and invalidation codes return typed errors so callers
-    /// can instruct users to re-attach instead of showing signed-in HTTP 401 copy.
+    /// Maps upload session lifecycle and contention error envelopes on PUT
+    /// (API-13, #645, #651):
+    /// - `401 session_expired` / `session_invalid_or_expired` → `.uploadSessionExpired`
+    /// - `401 session_invalid`, `409 session_not_pending` / `already_uploaded` /
+    ///   `upload_slots_exhausted` → `.uploadSessionInvalid` (terminal)
+    /// - `409 upload_slot_busy` → `.uploadSlotBusy` (retryable after backoff —
+    ///   sibling in-flight or settle lease loss)
+    /// - `503 upload_isolate_busy` → `.uploadIsolateBusy` (retryable with
+    ///   backoff honoring `Retry-After`)
     static func uploadSessionLifecycleTypedError(
         statusCode: Int,
         code: String?,
         envelopeMessage: String?,
+        retryAfter: TimeInterval? = nil,
         requestId: String?
     ) -> FeedbackClientError? {
         switch (statusCode, code) {
@@ -683,8 +716,17 @@ extension FeedbackClient {
             return .uploadSessionExpired(message: envelopeMessage, requestId: requestId)
         case (401, "session_invalid"),
              (409, "session_not_pending"),
-             (409, "already_uploaded"):
+             (409, "already_uploaded"),
+             (409, "upload_slots_exhausted"):
             return .uploadSessionInvalid(message: envelopeMessage, requestId: requestId)
+        case (409, "upload_slot_busy"):
+            return .uploadSlotBusy(message: envelopeMessage, requestId: requestId)
+        case (503, "upload_isolate_busy"):
+            return .uploadIsolateBusy(
+                message: envelopeMessage,
+                retryAfter: retryAfter,
+                requestId: requestId
+            )
         default:
             return nil
         }

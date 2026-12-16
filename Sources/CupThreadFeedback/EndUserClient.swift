@@ -7,7 +7,9 @@ public struct DataErasureResult: Codable, Equatable, Sendable {
     /// Whether the profile was erased. `false` when no profile matched the
     /// identity (e.g. replaying after a successful erase).
     public let erased: Bool
-    /// The erased end-user profile id, when one existed.
+    /// The erased end-user profile id, when a profile row existed. Absent when
+    /// `erased` is `false`, or when a `200` erasure scrubbed only profileless
+    /// strands (Clerk-keyed or verified-email-keyed data, CupThread/SaaS#1600).
     public let endUserId: String?
     /// Whether the *local* cleanup that follows an erasure — dropping the
     /// anonymous identity and the remembered changelog-subscription email —
@@ -117,13 +119,19 @@ extension FeedbackClient {
     /// When an `authenticationProvider` is configured and resolves to a
     /// token, it is presented as `Authorization: Bearer …` so a signed-in
     /// user's data is erased by identity: every end-user profile linked to
-    /// that authenticated identity in this app, not just the row keyed to
-    /// this device's anonymous token. The `X-User-Token` header is always
-    /// sent, so the device's anonymous row is covered either way. Hosts of
-    /// signed-in users should ensure the provider can return a fresh token
-    /// at erase time — with a provider configured but no token resolved,
-    /// only the anonymous row is addressed, and the server's documented 404
-    /// envelope (nothing matched this device) surfaces as `erased: false`.
+    /// that authenticated identity in this app, Clerk-keyed footprint, and
+    /// rows keyed on their Clerk-verified email addresses (feedback submission
+    /// reporter PII, feature-request requester PII, changelog subscriptions,
+    /// changelog delivery-ledger rows, and ship-notification consents —
+    /// CupThread/SaaS#1600) scoped to this `appKey`. When only profileless
+    /// Clerk-keyed or verified-email-keyed strands were scrubbed, the `200`
+    /// response reports `erased: true` with `endUserId == nil`. The
+    /// `X-User-Token` header is always sent, so the device's anonymous row is
+    /// covered either way. Hosts of signed-in users should ensure the provider
+    /// can return a fresh token at erase time — with a provider configured
+    /// but no token resolved, only the anonymous row is addressed, and the
+    /// server's documented 404 envelope (nothing matched this device) surfaces
+    /// as `erased: false`.
     ///
     /// - Parameter userToken: Anonymous user token sent as `X-User-Token`.
     ///   Blank, whitespace-only, or multi-line values are rejected locally —
@@ -144,7 +152,12 @@ extension FeedbackClient {
     ///   identity is missing or rejected (HTTP 401),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` when the app
     ///   disables self-service erasure (HTTP 403),
-    ///   ``FeedbackClientError/rateLimited(message:requestId:)`` on HTTP 429, or
+    ///   ``FeedbackClientError/rateLimited(message:requestId:)`` on HTTP 429,
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   on HTTP 503 when the server-side verified-email lookup or Clerk auth
+    ///   configuration is temporarily unavailable (CupThread/SaaS#1600, SEC-95
+    ///   — returned before any mutation; treat as transient and retry after
+    ///   ``FeedbackClientError/retryAfter``), or
     ///   ``FeedbackClientError/unexpectedStatus(code:message:requestId:)``
     ///   / ``FeedbackClientError/invalidResponse``.
     public func eraseMyData(userToken: String) async throws -> DataErasureResult {
@@ -416,33 +429,28 @@ extension FeedbackClient {
     /// (e.g. a social-login Clerk session token), for apps that let users
     /// transition from anonymous voting/feedback to authenticated accounts.
     ///
+    /// Multi-install recovery (CupThread/SaaS#1613): when the account already
+    /// owns a confirmed profile on this app and `userToken` owns an unclaimed
+    /// anonymous profile, the server merges anonymous activity into the
+    /// account's profile, rebinds onto `userToken`, and returns `200` (repeating
+    /// the link is idempotent). This completes recovery from
+    /// ``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``.
+    ///
     /// - Parameters:
-    ///   - sessionToken: The authenticated session token, sent as
-    ///     `Authorization: Bearer <sessionToken>`. Blank, whitespace-only, or
-    ///     multi-line values are rejected locally — a blank session would
-    ///     dispatch `Bearer ` with no identity, and a newline can never be
-    ///     carried as a header value (#416).
-    ///   - userToken: Anonymous user token sent as `X-User-Token`. Blank,
-    ///     whitespace-only, or multi-line values are rejected locally — the
-    ///     header plumbing would silently drop them and dispatch the link
-    ///     with no anonymous identity to attach (#416).
-    /// - Returns: The confirmed link, including the authenticated identity.
-    /// - Note: The Clerk session bearer is never re-sent to a redirect
-    ///   target: a redirect off the configured API origin is refused and the
-    ///   3xx response surfaces as
-    ///   ``FeedbackClientError/unexpectedStatus(code:message:requestId:)``.
-    /// - Throws: ``FeedbackClientError/authenticationRequired`` when
-    ///   `sessionToken` or `userToken` is blank, whitespace-only, or
-    ///   contains a newline (all rejected before any network round trip),
-    ///   when the session is missing or invalid (HTTP 401),
-    ///   ``FeedbackClientError/forbidden(message:requestId:)`` when the
-    ///   server policy forbids the link (HTTP 403),
-    ///   ``FeedbackClientError/unexpectedStatus(code:message:requestId:)``
-    ///   with status 404 for an unknown `appKey` **or** an app whose public
-    ///   surfaces are disabled — the API answers both with the same
-    ///   `"App not found"` body by design, so callers must treat the two as
-    ///   one outcome (issue #504) — and with status 409 when the profile is
-    ///   already confirmed to a different identity, or
+    ///   - sessionToken: Authenticated session token sent as `Authorization: Bearer …`
+    ///     (blank/whitespace-only/multi-line values are rejected locally, #416).
+    ///   - userToken: Anonymous user token sent as `X-User-Token`
+    ///     (blank/whitespace-only/multi-line values are rejected locally, #416).
+    /// - Returns: The confirmed link, including the surviving `endUserId` and
+    ///   authenticated identity.
+    /// - Note: Cross-origin redirects are refused so the bearer is never leaked.
+    /// - Throws: ``FeedbackClientError/authenticationRequired`` (local validation
+    ///   or HTTP 401), ``FeedbackClientError/forbidden(message:requestId:)`` (403),
+    ///   ``FeedbackClientError/alreadyLinked(message:requestId:)`` when confirmed
+    ///   to a *different* account (HTTP 409 `already_linked`),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   (HTTP 503 SEC-95), ``FeedbackClientError/unexpectedStatus(code:message:requestId:)``
+    ///   (including uniform 404 for unknown/private apps, #504), or
     ///   ``FeedbackClientError/invalidResponse``.
     public func linkEndUser(
         sessionToken: String,

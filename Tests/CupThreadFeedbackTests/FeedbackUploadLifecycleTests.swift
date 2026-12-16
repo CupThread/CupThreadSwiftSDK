@@ -190,12 +190,12 @@ struct FeedbackUploadCompletionContractTests {
 
     private let uploadedJSON: [String: Any] = [
         "uploadId": "upl-1",
-        "clientFileId": "file-1",
-        "filename": "f.png",
-        "contentType": "image/png",
-        "sizeBytes": 5,
+        "status": "uploaded",
         "stored": true,
-        "downloadUrl": "https://example.com/f.png"
+        "filename": "f.png",
+        "mimeType": "image/png",
+        "size": 5,
+        "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
     ]
 
     @Test func uploadCompletesWhenNoOneCancelsIt() async throws {
@@ -343,6 +343,9 @@ struct FeedbackUploadCompletionContractTests {
         #expect(attachment.uploadId == "upl-1")
     }
 
+    /// Synthetic legacy `downloadUrl` compatibility case: verifies the SEC-32
+    /// origin guard rejects a foreign `downloadUrl` if a legacy server emits one
+    /// (current `UploadedFileResponse` deployments omit `downloadUrl`, #643).
     @Test func foreignDownloadURLDoesNotPropagateToAttachmentURL() async throws {
         var foreignUploadedJSON = uploadedJSON
         foreignUploadedJSON["downloadUrl"] = "https://evil.example/uploaded.png"

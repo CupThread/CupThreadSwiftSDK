@@ -13,6 +13,7 @@ extension FeedbackClient {
         code: String?,
         envelopeMessage: String?,
         fieldErrors: [String: [String]]? = nil,
+        retryAfter: TimeInterval? = nil,
         requestId: String?
     ) -> FeedbackClientError? {
         switch (statusCode, code) {
@@ -44,10 +45,6 @@ extension FeedbackClient {
             )
         case (403, "email_not_verified"):
             return .emailNotVerified(message: envelopeMessage, requestId: requestId)
-        case (409, "already_finalized"):
-            // A concurrent or retried submission already finalized the referenced
-            // uploadId (#257, SaaS #579). No duplicate submission was created.
-            return .alreadyFinalized(message: envelopeMessage, requestId: requestId)
         case (500, "image_upload_failed"):
             // Unexpected storage failure behind an upload intake (issue #401):
             // the body is stable and provider-agnostic — R2/Cloudflare Images/D1
@@ -55,10 +52,16 @@ extension FeedbackClient {
             // case for retry UX instead of falling through to `.unexpectedStatus`.
             return .imageUploadFailed(message: envelopeMessage, requestId: requestId)
         default:
-            return uploadSessionLifecycleTypedError(
+            return conflictTypedError(
                 statusCode: statusCode,
                 code: code,
                 envelopeMessage: envelopeMessage,
+                requestId: requestId
+            ) ?? uploadSessionLifecycleTypedError(
+                statusCode: statusCode,
+                code: code,
+                envelopeMessage: envelopeMessage,
+                retryAfter: retryAfter,
                 requestId: requestId
             ) ?? quotaTypedError(
                 statusCode: statusCode,
@@ -71,6 +74,26 @@ extension FeedbackClient {
                 envelopeMessage: envelopeMessage,
                 requestId: requestId
             )
+        }
+    }
+
+    /// Maps non-upload HTTP 409 conflict envelopes (`already_finalized`,
+    /// `user_token_identity_mismatch`, `already_linked`) to typed errors.
+    private static func conflictTypedError(
+        statusCode: Int,
+        code: String?,
+        envelopeMessage: String?,
+        requestId: String?
+    ) -> FeedbackClientError? {
+        switch (statusCode, code) {
+        case (409, "already_finalized"):
+            return .alreadyFinalized(message: envelopeMessage, requestId: requestId)
+        case (409, "user_token_identity_mismatch"):
+            return .userTokenIdentityMismatch(message: envelopeMessage, requestId: requestId)
+        case (409, "already_linked"):
+            return .alreadyLinked(message: envelopeMessage, requestId: requestId)
+        default:
+            return nil
         }
     }
 
@@ -220,6 +243,11 @@ extension FeedbackClient {
             return .invalidSignature(message: envelopeMessage, requestId: requestId)
         case (401, "stale_signature"):
             return .staleSignature(message: envelopeMessage, requestId: requestId)
+        case (409, "replayed_signature"):
+            // Single-use signed payment-attribute payload (SaaS #1638): already
+            // applied, writes nothing; caller must re-sign with a fresh
+            // timestamp if another write is needed.
+            return .replayedSignature(message: envelopeMessage, requestId: requestId)
         default:
             return nil
         }

@@ -254,3 +254,10 @@
 
 /* issue #656: erasure refused because the identity storage could not be read */
 "cupthread.error.identity_storage_inaccessible" = "Veri silme işlemi tamamlanamadı: cihazın güvenli deposu okunamadı. Hiçbir şey gönderilmedi veya silinmedi — cihazınızın kilidini açıp tekrar deneyin.";
+
+/* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
+"cupthread.error.replayed_signature" = "Bu ödeme güncellemesi zaten uygulandı. Başka bir güncelleme göndermeniz gerekiyorsa yeni bir istek imzalayın.";
+"cupthread.error.user_token_identity_mismatch" = "Bu hesap farklı bir cihaz profiline bağlı. Hesabınızı yeniden bağlayın ve tekrar deneyin.";
+"cupthread.error.already_linked" = "Bu cihaz profili zaten başka bir hesaba bağlı.";
+"cupthread.error.upload_slot_busy" = "Bu oturum için başka bir yükleme zaten devam ediyor. Lütfen biraz bekleyip tekrar deneyin.";
+"cupthread.error.upload_isolate_busy" = "Yükleme sunucusu şu anda meşgul. Lütfen biraz bekleyip tekrar deneyin.";

@@ -217,6 +217,44 @@ public struct FeedbackUploadSession: Decodable, Equatable, Sendable {
     public let files: [File]
 }
 
+/// Receipt returned by `PUT /api/v1/uploads/{uploadId}` (OpenAPI
+/// `UploadedFileResponse`, issue #643).
+///
+/// Every property stays optional so a partial or older deployment response
+/// degrades to slot/local fallbacks instead of throwing `invalidResponse`,
+/// while server-authoritative `mimeType`, `size`, `filename`, and `uploadId`
+/// take precedence whenever present. `downloadUrl` is kept solely for
+/// legacy/forward-compatibility and is not served by current deployments.
+struct UploadedFile: Decodable, Equatable, Sendable {
+    let uploadId: String?
+    let status: String?
+    let stored: Bool?
+    let filename: String?
+    let mimeType: String?
+    let size: Int?
+    let sha256: String?
+    /// Legacy/forward-compatibility only — not served by live `UploadedFileResponse`
+    /// deployments; validated by `resolvedDownloadURL(from:)` when present (SEC-32).
+    let downloadUrl: String?
+
+    enum CodingKeys: String, CodingKey, CaseIterable {
+        case uploadId
+        case status
+        case stored
+        case filename
+        case mimeType
+        case size
+        case sha256
+        case downloadUrl
+    }
+
+    /// The coding keys that map directly to the live OpenAPI
+    /// `UploadedFileResponse` schema (excludes the legacy-only `downloadUrl`).
+    static let liveSchemaCodingKeys: Set<String> = Set(
+        CodingKeys.allCases.map(\.rawValue)
+    ).subtracting([CodingKeys.downloadUrl.rawValue])
+}
+
 extension FeedbackUploadSession {
     /// Returns the effective maximum upload size in bytes for a slot by
     /// taking the minimum of the slot's limit and the session-wide limit,
