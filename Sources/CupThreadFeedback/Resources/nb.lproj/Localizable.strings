@@ -256,7 +256,7 @@
 "cupthread.error.identity_storage_inaccessible" = "Sletting av data kunne ikke fullføres: Enhetens sikre lagring kunne ikke leses. Ingenting ble sendt eller slettet — lås opp enheten og prøv igjen.";
 
 /* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
-"cupthread.error.replayed_signature" = "Denne betalingsoppdateringen er allerede brukt. Signer en ny forespørsel hvis du må sende en ny oppdatering.";
+"cupthread.error.replayed_signature" = "Signaturen for denne betalingsoppdateringen er allerede brukt. Vent et øyeblikk og prøv igjen hvis du fortsatt må sende en oppdatering.";
 "cupthread.error.user_token_identity_mismatch" = "Denne kontoen er knyttet til en annen enhetsprofil. Knytt kontoen på nytt og prøv igjen.";
 "cupthread.error.already_linked" = "Denne enhetsprofilen er allerede knyttet til en annen konto.";
 "cupthread.error.upload_slot_busy" = "En annen opplasting pågår allerede for denne økten. Vent et øyeblikk og prøv igjen.";

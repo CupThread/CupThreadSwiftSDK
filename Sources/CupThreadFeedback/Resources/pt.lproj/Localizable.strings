@@ -256,7 +256,7 @@
 "cupthread.error.identity_storage_inaccessible" = "Não foi possível concluir a eliminação dos dados: não foi possível ler o armazenamento seguro do dispositivo. Nada foi enviado ou apagado — desbloqueie o dispositivo e tente novamente.";
 
 /* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
-"cupthread.error.replayed_signature" = "Esta atualização de pagamento já foi aplicada. Assine uma nova solicitação se precisar enviar outra atualização.";
+"cupthread.error.replayed_signature" = "A assinatura desta atualização de pagamento já foi usada. Aguarde um momento e tente novamente se ainda precisar enviar uma atualização.";
 "cupthread.error.user_token_identity_mismatch" = "Esta conta está vinculada a outro perfil de dispositivo. Vincule sua conta novamente e tente de novo.";
 "cupthread.error.already_linked" = "Este perfil de dispositivo já está vinculado a outra conta.";
 "cupthread.error.upload_slot_busy" = "Outro envio já está em andamento para esta sessão. Aguarde um momento e tente novamente.";

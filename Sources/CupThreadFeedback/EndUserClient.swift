@@ -434,7 +434,9 @@ extension FeedbackClient {
     /// anonymous profile, the server merges anonymous activity into the
     /// account's profile, rebinds onto `userToken`, and returns `200` (repeating
     /// the link is idempotent). This completes recovery from
-    /// ``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``.
+    /// ``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``
+    /// when retried for the same Clerk account and `userToken` cohort (if
+    /// either changed, re-read and re-evaluate attributes instead of replaying).
     ///
     /// - Parameters:
     ///   - sessionToken: Authenticated session token sent as `Authorization: Bearer …`

@@ -244,9 +244,9 @@ extension FeedbackClient {
         case (401, "stale_signature"):
             return .staleSignature(message: envelopeMessage, requestId: requestId)
         case (409, "replayed_signature"):
-            // Single-use signed payment-attribute payload (SaaS #1638): already
-            // applied, writes nothing; caller must re-sign with a fresh
-            // timestamp if another write is needed.
+            // Single-use signing tuple (SaaS #1638): tuple already used, writes
+            // nothing; caller must wait for the corrected timestamp to advance
+            // and re-sign if another write is needed.
             return .replayedSignature(message: envelopeMessage, requestId: requestId)
         default:
             return nil

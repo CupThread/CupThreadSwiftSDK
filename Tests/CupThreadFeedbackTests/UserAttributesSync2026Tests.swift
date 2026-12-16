@@ -64,7 +64,61 @@ struct UserAttributesSync2026Tests {
             #expect(desc == CupThreadStrings.tr("cupthread.error.replayed_signature") + " (request id: req-409-replay)")
             #expect(!desc.contains(CupThreadStrings.tr("cupthread.error.http_unauthorized")))
             #expect(!desc.localizedLowercase.contains("rejected"))
+            #expect(!desc.localizedLowercase.contains("applied"))
         }
+    }
+
+    @Test func publicOverloadProducesFreshSignatureOnceCorrectedSecondAdvances() async throws {
+        let clockSeconds = CaptureBox<TimeInterval>()
+        clockSeconds.value = 1_760_000_000.2
+        let clock = ServerClock(now: { Date(timeIntervalSince1970: clockSeconds.value ?? 0) })
+        let seen = CaptureBox<[(Int64, String)]>()
+        MockURLProtocol.setHandler(forHost: Self.apiHost) { request in
+            let body = try #require(bodyData(from: request))
+            let json = try #require(parseJSONDict(body))
+            let timestamp = try #require((json["timestamp"] as? NSNumber)?.int64Value)
+            let signature = try #require(json["signature"] as? String)
+            let prior = seen.value ?? []
+            let duplicate = prior.contains { $0.0 == timestamp && $0.1 == signature }
+            seen.value = prior + [(timestamp, signature)]
+            if duplicate || prior.isEmpty {
+                return (
+                    makeHTTPResponse(status: 409),
+                    try encodeJSON(["error": "Signature already used", "code": "replayed_signature"])
+                )
+            }
+            return (makeHTTPResponse(status: 200), try encodeJSON(["ok": true, "updatedAt": "2026-12-16T00:00:00Z"]))
+        }
+        defer { MockURLProtocol.setHandler(forHost: Self.apiHost, nil) }
+
+        let client = FeedbackClient(
+            configuration: FeedbackClientConfiguration(
+                baseURL: URL(string: "https://\(Self.apiHost)")!,
+                appKey: Self.testAppKey,
+                signingSecret: UserAttributesSigningTests.testSecret
+            ),
+            session: makeMockSession(),
+            serverClock: clock
+        )
+        let token = "3f2c9a1e-7b4d-4c8a-9e2f-1a2b3c4d5e6f"
+
+        await #expect(throws: FeedbackClientError.replayedSignature(message: "Signature already used", requestId: nil)) {
+            _ = try await client.updateUserAttributes(isPaying: true, plan: "pro", userToken: token)
+        }
+        // Still within the same corrected whole second -> same tuple, still 409.
+        clockSeconds.value = 1_760_000_000.9
+        await #expect(throws: FeedbackClientError.replayedSignature(message: "Signature already used", requestId: nil)) {
+            _ = try await client.updateUserAttributes(isPaying: true, plan: "pro", userToken: token)
+        }
+        // Once the corrected second advances -> new timestamp & signature -> succeeds.
+        clockSeconds.value = 1_760_000_001.0
+        let result = try await client.updateUserAttributes(isPaying: true, plan: "pro", userToken: token)
+        #expect(result.ok == true)
+        let tuples = try #require(seen.value)
+        #expect(tuples.count == 3)
+        #expect(tuples[0] == tuples[1])
+        #expect(tuples[1].0 != tuples[2].0)
+        #expect(tuples[1].1 != tuples[2].1)
     }
 
     @Test func reSigningWithFreshTimestampAfterReplayedSignatureSucceeds() async throws {

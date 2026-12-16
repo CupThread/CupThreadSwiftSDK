@@ -61,8 +61,10 @@ extension FeedbackClient {
     ///   `userToken` is blank or whitespace-only (rejected locally, before
     ///   any network round trip), when anonymous access is disabled for the
     ///   app (HTTP 401), or when a presented Clerk session belongs to a banned,
-    ///   locked, or deleted account (SEC-94 — treat as a terminal sign-in-state
-    ///   error and discard the stored session),
+    ///   locked, or deleted account (SEC-94 — discard a stored Clerk session
+    ///   only when this request actually presented that session and your Clerk
+    ///   integration confirms it was rejected; if no bearer was attached or the
+    ///   session changed, treat as signed-out/retry rather than clearing state),
     ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
     ///   when the API cannot verify a presented Clerk session because server-side
     ///   authentication configuration is unavailable (HTTP 503, SEC-95 — honor
@@ -170,8 +172,10 @@ extension FeedbackClient {
     ///   missing request),
     ///   ``FeedbackClientError/authenticationRequired`` when anonymous access
     ///   is disabled for the app or when a presented Clerk session belongs to
-    ///   a banned, locked, or deleted account (HTTP 401, SEC-94 — discard the
-    ///   stored session),
+    ///   a banned, locked, or deleted account (HTTP 401, SEC-94 — discard a
+    ///   stored Clerk session only when this request presented it and your
+    ///   Clerk integration confirms it was rejected; otherwise treat as
+    ///   signed-out/retry),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` when the
     ///   server's permission policy rejects the read (HTTP 403),
     ///   ``FeedbackClientError/rateLimited(message:requestId:)`` when the per-client-IP

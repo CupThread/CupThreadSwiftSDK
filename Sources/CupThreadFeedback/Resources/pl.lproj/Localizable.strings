@@ -256,7 +256,7 @@
 "cupthread.error.identity_storage_inaccessible" = "Nie można ukończyć usuwania danych: nie udało się odczytać bezpiecznego magazynu urządzenia. Nic nie zostało wysłane ani usunięte — odblokuj urządzenie i spróbuj ponownie.";
 
 /* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
-"cupthread.error.replayed_signature" = "Ta aktualizacja płatności została już zastosowana. Podpisz nowe żądanie, jeśli chcesz wysłać kolejną aktualizację.";
+"cupthread.error.replayed_signature" = "Podpis tej aktualizacji płatności został już użyty. Poczekaj chwilę i spróbuj ponownie, jeśli nadal musisz wysłać aktualizację.";
 "cupthread.error.user_token_identity_mismatch" = "To konto jest powiązane z innym profilem urządzenia. Powiąż konto ponownie i spróbuj jeszcze raz.";
 "cupthread.error.already_linked" = "Ten profil urządzenia jest już powiązany z innym kontem.";
 "cupthread.error.upload_slot_busy" = "Dla tej sesji trwa już inne przesyłanie. Poczekaj chwilę i spróbuj ponownie.";

@@ -147,7 +147,9 @@ extension FeedbackClient {
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when anonymous
     ///   changelog access is disabled or when a presented Clerk session belongs
     ///   to a banned, locked, or deleted account (HTTP 401, SEC-94 — discard
-    ///   the stored session),
+    ///   a stored Clerk session only when this request presented it and your
+    ///   Clerk integration confirms it was rejected; otherwise treat as
+    ///   signed-out/retry),
     ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
     ///   when the API cannot verify a presented Clerk session (HTTP 503,
     ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
@@ -215,7 +217,9 @@ extension FeedbackClient {
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when anonymous
     ///   changelog access is disabled or when a presented Clerk session belongs
     ///   to a banned, locked, or deleted account (HTTP 401, SEC-94 — discard
-    ///   the stored session),
+    ///   a stored Clerk session only when this request presented it and your
+    ///   Clerk integration confirms it was rejected; otherwise treat as
+    ///   signed-out/retry),
     ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
     ///   when the API cannot verify a presented Clerk session (HTTP 503,
     ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
@@ -297,7 +301,9 @@ extension FeedbackClient {
     ///   blank, whitespace-only, or contains a newline (all rejected before
     ///   any network round trip), when anonymous changelog access is disabled,
     ///   or when a presented Clerk session belongs to a banned, locked, or
-    ///   deleted account (HTTP 401, SEC-94 — discard the stored session),
+    ///   deleted account (HTTP 401, SEC-94 — discard a stored Clerk session
+    ///   only when this request presented it and your Clerk integration
+    ///   confirms it was rejected; otherwise treat as signed-out/retry),
     ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
     ///   when the API cannot verify a presented Clerk session (HTTP 503,
     ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),

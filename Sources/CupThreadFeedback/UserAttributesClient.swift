@@ -197,14 +197,19 @@ extension FeedbackClient {
     ///
     /// Signature timestamps come from the device clock corrected by the
     /// server-time offset the client learns from response `Date` headers
-    /// (API-19), so a device whose clock is off never signs with a timestamp
-    /// outside the server's ±300 s freshness window. Each verified
-    /// `(userToken, timestamp, signature)` tuple is single-use (CupThread/SaaS#1638):
-    /// replaying an already-applied payload answers HTTP 409
-    /// `replayed_signature` (``FeedbackClientError/replayedSignature(message:requestId:)``)
-    /// and writes nothing — it is never retried automatically; to send another
-    /// update, call this method again so the SDK signs a fresh payload with a
-    /// new timestamp. When the server rejects a signature as stale
+    /// (API-19), truncated to whole epoch seconds, so a device whose clock is
+    /// off never signs with a timestamp outside the server's ±300 s freshness
+    /// window. Each verified `(userToken, timestamp, signature)` tuple is
+    /// single-use (CupThread/SaaS#1638): reusing a previously consumed signing
+    /// tuple answers HTTP 409 `replayed_signature`
+    /// (``FeedbackClientError/replayedSignature(message:requestId:)``) and
+    /// writes nothing (if this was a repeat of the same update, the earlier
+    /// request applied; otherwise the prior payload's values remain). It is
+    /// never retried automatically. Because public overloads truncate the
+    /// corrected timestamp to whole seconds, an immediate retry of identical
+    /// attributes within the same second can reuse the same tuple — wait until
+    /// the corrected timestamp advances (the next second) before retrying
+    /// identical attributes. When the server rejects a signature as stale
     /// (`401 stale_signature`), the client refreshes the offset from the
     /// failing response and re-signs with the corrected clock, retrying
     /// exactly once; an `invalid_signature` failure (a mismatched secret —
@@ -216,10 +221,14 @@ extension FeedbackClient {
     /// (``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``)
     /// on both signed and unsigned writes (CupThread/SaaS#1599). This is a
     /// recoverable link-state conflict: call
-    /// ``FeedbackClient/linkEndUser(sessionToken:userToken:)`` with the
-    /// current `userToken` (which rebinds and merges unclaimed anonymous
-    /// activity in one transaction, CupThread/SaaS#1613), then retry the
-    /// write. Do not retry in an unbounded loop — if re-linking throws
+    /// ``FeedbackClient/linkEndUser(sessionToken:userToken:)`` with the same
+    /// Clerk account and `userToken` cohort that produced the original mismatch
+    /// (which rebinds and merges unclaimed anonymous activity in one
+    /// transaction, CupThread/SaaS#1613), then retry the write for that same
+    /// identity. If the signed-in account or `userToken` changed in the
+    /// meantime, do not replay the old pending attributes — re-read and
+    /// re-evaluate attributes for the current identity first. Do not retry in
+    /// an unbounded loop — if re-linking throws
     /// ``FeedbackClientError/alreadyLinked(message:requestId:)``, the profile
     /// belongs to a different account.
     ///
@@ -266,8 +275,9 @@ extension FeedbackClient {
     ///   ``FeedbackClientError/invalidSignature(message:requestId:)``,
     ///   ``FeedbackClientError/staleSignature(message:requestId:)``,
     ///   ``FeedbackClientError/replayedSignature(message:requestId:)``
-    ///   (HTTP 409 `replayed_signature` — single-use payload already applied;
-    ///   not retried automatically),
+    ///   (HTTP 409 `replayed_signature` — single-use signing tuple already used;
+    ///   not retried automatically; wait for the corrected timestamp to advance
+    ///   before retrying identical attributes),
     ///   ``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``
     ///   (HTTP 409 `user_token_identity_mismatch` — recoverable via
     ///   ``FeedbackClient/linkEndUser(sessionToken:userToken:)`` then retry),
@@ -361,8 +371,9 @@ extension FeedbackClient {
     ///   ``FeedbackClientError/invalidSignature(message:requestId:)``,
     ///   ``FeedbackClientError/staleSignature(message:requestId:)``,
     ///   ``FeedbackClientError/replayedSignature(message:requestId:)``
-    ///   (HTTP 409 `replayed_signature` — single-use payload already applied;
-    ///   not retried automatically),
+    ///   (HTTP 409 `replayed_signature` — single-use signing tuple already used;
+    ///   not retried automatically; wait for the corrected timestamp to advance
+    ///   before retrying identical attributes),
     ///   ``FeedbackClientError/userTokenIdentityMismatch(message:requestId:)``
     ///   (HTTP 409 `user_token_identity_mismatch` — recoverable via
     ///   ``FeedbackClient/linkEndUser(sessionToken:userToken:)`` then retry),
