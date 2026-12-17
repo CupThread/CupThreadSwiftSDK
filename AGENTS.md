@@ -90,6 +90,29 @@ The SDK targets four Apple operating systems across seven release archive slices
 - **XCFramework assembly errors**: The SPM product is static, so each archive installs a bare `CupThreadFeedback.o` instead of a dylib framework. `scripts/release.mjs` wraps each slice's object into a static `.framework` (`libtool -static` plus the generated header and swiftmodule), verifies all seven static slices (archs via `lipo`, `FeedbackClient` symbols via `nm`, swiftmodule interfaces per arch) before invoking `xcodebuild -create-xcframework`, and finishes with a consumer-probe package that imports and statically links the assembled XCFramework. If a slice is missing or fails verification, check the preceding archive step logs for compiler or toolchain warnings and errors.
 - **CI platform matrix**: The full 7-slice `build-platforms` matrix and `release-dry-run` run on every push to `main` (not on pull requests — see Testing Policy). A failure there means a cross-platform compile regression just merged: fix forward on a PR, validate the single failing slice locally with the `xcodebuild archive` command above, and merge again.
 
+## Parallel-Build Compilation Cache (Xcode 26+)
+
+When several agents build this repo in parallel (one Git worktree each), give every worktree its own DerivedData and share one compilation-cache (CAS) store so worktrees reuse each other's compiled artifacts. On Xcode 27+, prefix mapping keeps cache keys independent of each worktree's absolute path:
+
+```bash
+WORKTREE_ROOT="$(pwd)" xcodebuild <usual build arguments> \
+  COMPILATION_CACHE_ENABLE_CACHING=YES \
+  COMPILATION_CACHE_CAS_PATH="$HOME/Library/Developer/Xcode/DerivedData/CompilationCache.noindex" \
+  SWIFT_ENABLE_PREFIX_MAPPING=YES SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+  CLANG_ENABLE_PREFIX_MAPPING=YES CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES \
+  SWIFT_OTHER_PREFIX_MAPPINGS="$WORKTREE_ROOT=/^wt" \
+  CLANG_OTHER_PREFIX_MAPPINGS="$WORKTREE_ROOT=/^wt" \
+  COMPILER_INDEX_STORE_ENABLE=NO INDEX_ENABLE_DATA_STORE=NO
+```
+
+Rules:
+
+- Never point two concurrent builds at one DerivedData; the CAS path above is the only shared location. A cold build in a new worktree should hit the shared cache for nearly everything.
+- Enabling prefix mapping changes every cache key: the first build after enabling repopulates the cache once.
+- Turn prefix mapping OFF for targets that resolve files through `#filePath` (snapshot/reference-image tests) and for builds that collect code coverage: `SWIFT_ENABLE_PREFIX_MAPPING=NO SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=NO CLANG_ENABLE_PREFIX_MAPPING=NO CLANG_ENABLE_PROJECT_PREFIX_MAPPING=NO`.
+- Keep module caches per-DerivedData; never share or symlink a ModuleCache between worktrees.
+- Quote any setting value containing `$(...)` on the xcodebuild command line, or the shell expands it to empty.
+- `swift test` in local SwiftPM packages does not read these settings; run it as usual.
 
 ## Documentation Pipeline
 - DocC site is published to GitHub Pages (`cupthread.github.io/CupThreadSwiftSDK`) by `.github/workflows/docs.yml` on every push to `main`.
