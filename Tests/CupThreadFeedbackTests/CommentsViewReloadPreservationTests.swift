@@ -89,7 +89,7 @@ struct CommentsViewReloadPreservationTests {
         )
 
         let fetch = try #require(
-            content.range(of: "client.fetchCommentThread(featureRequestId: featureRequestId)"),
+            content.range(of: "client.fetchCommentThread("),
             "the fetch anchor was renamed; update this scan"
         )
         let successPath = content[fetch.upperBound..<content.endIndex]

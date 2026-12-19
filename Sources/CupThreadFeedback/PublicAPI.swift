@@ -412,7 +412,14 @@ extension FeedbackClient {
     /// load when `allowAnonymousRoadmap = false`.
     /// - Returns: The board's visible columns, sorted by ``BoardColumn/position``.
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when anonymous
-    ///   roadmap access is disabled for the app (HTTP 401),
+    ///   roadmap access is disabled for the app or when a presented Clerk
+    ///   session belongs to a banned, locked, or deleted account (HTTP 401,
+    ///   SEC-94 — discard a stored Clerk session only when this request
+    ///   presented it and your Clerk integration confirms it was rejected;
+    ///   otherwise treat as signed-out/retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session (HTTP 503,
+    ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` — deploy-skew
     ///   defense only (SaaS#1171 removed the disabled-app 403),
     ///   ``FeedbackClientError/rateLimited(message:requestId:)`` when the shared per-client read
@@ -440,7 +447,14 @@ extension FeedbackClient {
     /// load when `allowAnonymousRoadmap = false`.
     /// - Returns: Released and planned versions, sorted by ``AppVersion/position``.
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when anonymous
-    ///   roadmap access is disabled for the app (HTTP 401),
+    ///   roadmap access is disabled for the app or when a presented Clerk
+    ///   session belongs to a banned, locked, or deleted account (HTTP 401,
+    ///   SEC-94 — discard a stored Clerk session only when this request
+    ///   presented it and your Clerk integration confirms it was rejected;
+    ///   otherwise treat as signed-out/retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session (HTTP 503,
+    ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` — deploy-skew
     ///   defense only (SaaS#1171 removed the disabled-app 403),
     ///   ``FeedbackClientError/rateLimited(message:requestId:)`` when the shared per-client read

@@ -2,14 +2,14 @@ import Foundation
 import Testing
 @testable import CupThreadFeedback
 
-/// Regression tests for the private-attachment upload response (#259):
-/// `PUT /api/v1/uploads/{uploadId}` no longer returns `key`, `url`, or
-/// `variants`, and reports the new `mimeType`/`size` field names instead of
-/// the `contentType`/`sizeBytes` pair the lenient decoder reads. The response
-/// must still decode — falling back to slot/local facts for everything the
-/// server omits — and the resolved attachment must never carry a public URL,
-/// because the stored bytes are only retrievable through the authorized,
-/// signed download endpoint after the feedback submission finalizes.
+/// Regression tests for the private-attachment upload response (#259, #643):
+/// `PUT /api/v1/uploads/{uploadId}` returns `UploadedFileResponse` with
+/// `uploadId`, `status`, `stored`, `filename`, `mimeType`, `size`, and `sha256`
+/// (no `key`, `url`, `variants`, or `downloadUrl`). The decoder reads the
+/// server-authoritative `mimeType` and `size` directly while still falling back
+/// to slot/local facts when omitted, and the resolved attachment never carries
+/// a public URL because stored bytes are only retrievable through the
+/// authorized, signed download endpoint after feedback submission finalizes.
 @Suite("FeedbackUploadPrivateAttachmentShape", .serialized)
 struct PrivateAttachmentShapeTests {
     /// Distinct host; the mock dispatches handlers per host, so sharing one
@@ -84,10 +84,10 @@ struct PrivateAttachmentShapeTests {
         #expect(attachment.filename == "shot.png")
         // Identity mirrors the uploadId — no server storage key exists anymore.
         #expect(attachment.key == "upl-259")
-        // `mimeType`/`size` are the new wire names; the lenient decoder does
-        // not read them, so the locally declared/known facts stand in.
+        // Server-authoritative `mimeType` and `size` decode directly from the
+        // live `UploadedFileResponse` receipt (issue #643).
         #expect(attachment.mimeType == "image/png")
-        #expect(attachment.size == bytes.count)
+        #expect(attachment.size == 12_345)
         // Without a `downloadUrl` the slot upload URL remains the display
         // fallback — the SDK never constructs a public `/files/…` URL for a
         // private attachment.
@@ -111,8 +111,8 @@ struct PrivateAttachmentShapeTests {
         #expect(attachment.uploadId == "upl-259")
         #expect(attachment.filename == "shot.png")
         #expect(attachment.mimeType == "image/png")
-        // The on-disk size stands in for the unconsumed `size` field.
-        #expect(attachment.size == bytes.count)
+        // Server-authoritative `size` takes precedence over the local byte count (#643).
+        #expect(attachment.size == 12_345)
         #expect(attachment.url == baseURL.appending(path: "/api/v1/uploads/upl-259"))
     }
 }

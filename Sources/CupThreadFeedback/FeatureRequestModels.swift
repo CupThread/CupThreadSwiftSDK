@@ -442,7 +442,7 @@ public struct ListFeatureRequestsResult: Decodable, Sendable {
 
 // MARK: - Single request response
 
-/// Response to ``FeedbackClient/fetchFeatureRequest(id:userToken:)`` (`GET /api/v1/feature-requests/{id}`).
+/// Response to ``FeedbackClient/fetchFeatureRequest(id:userToken:appKey:)`` (`GET /api/v1/feature-requests/{id}`).
 public struct FeatureRequestResponse: Decodable, Equatable, Sendable {
     /// The requested feature request.
     public let request: FeatureRequestItem

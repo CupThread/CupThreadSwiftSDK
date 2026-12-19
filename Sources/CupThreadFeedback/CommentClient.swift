@@ -51,7 +51,7 @@ extension FeedbackClient {
     /// ``ListCommentsResult/total`` is the visible thread size (hidden and
     /// deleted comments excluded), not a single page's length. Callers that
     /// want one page, or the authoritative `total`, can use
-    /// ``fetchComments(featureRequestId:limit:cursor:)``.
+    /// ``fetchComments(featureRequestId:limit:cursor:appKey:)``.
     ///
     /// The walk stops safely upon reaching `maxPages` (defaults to
     /// ``FeedbackClient/defaultMaxPages``, 100) to guarantee termination against
@@ -61,31 +61,46 @@ extension FeedbackClient {
     ///   - featureRequestId: Id of the feature request.
     ///   - maxPages: Maximum number of cursor pages to fetch before stopping;
     ///     defaults to ``FeedbackClient/defaultMaxPages`` (100).
+    ///   - appKey: Optional public app key scoping the lookup to a specific
+    ///     portal (CupThread/SaaS#1649). When supplied and `featureRequestId`
+    ///     does not belong to that app, the server answers 404. Omit or pass
+    ///     `nil` to preserve legacy unscoped behavior.
     /// - Returns: The visible comments, oldest first.
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when anonymous
-    ///   access is disabled for the app (HTTP 401),
+    ///   access is disabled for the app or when a presented Clerk session
+    ///   belongs to a banned, locked, or deleted account (HTTP 401, SEC-94 —
+    ///   discard a stored Clerk session only when this request presented it
+    ///   and your Clerk integration confirms it was rejected; otherwise treat
+    ///   as signed-out/retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session (HTTP 503,
+    ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` when the
     ///   server's permission policy rejects the read (HTTP 403),
     ///   ``FeedbackClientError/commentsUnavailable(message:requestId:)`` when
     ///   comments are not available or disabled (HTTP 404),
     ///   ``FeedbackClientError/rateLimited(message:requestId:)`` when the shared per-client read
     ///   budget is exhausted (HTTP 429 — retryable after a short back-off),
+    ///   ``FeedbackClientError/invalidInput(field:)`` naming `"appKey"` when a
+    ///   non-empty `appKey` violates the app-key grammar,
     ///   ``FeedbackClientError/unexpectedStatus(code:message:requestId:)``
     ///   (including `400` for a malformed cursor),
     ///   ``FeedbackClientError/featureRequestNotFound(message:requestId:)``
     ///   when `featureRequestId` cannot be a valid feature-request id (empty,
     ///   whitespace-padded to nothing, or containing path/query/percent
     ///   characters — deep-link ids are untrusted input; rejected locally with
-    ///   no request sent, same convention as ``FeedbackClient/fetchFeatureRequest(id:userToken:)``),
+    ///   no request sent, same convention as ``FeedbackClient/fetchFeatureRequest(id:userToken:appKey:)``),
     ///   ``FeedbackClientError/invalidResponse``, or `CancellationError`
     ///   when the enclosing task is cancelled.
     public func fetchComments(
         featureRequestId: String,
-        maxPages: Int = Self.defaultMaxPages
+        maxPages: Int = Self.defaultMaxPages,
+        appKey: String? = nil
     ) async throws -> [FeatureRequestComment] {
         try await fetchCommentThread(
             featureRequestId: featureRequestId,
-            maxPages: maxPages
+            maxPages: maxPages,
+            appKey: appKey
         ).comments
     }
 
@@ -98,7 +113,8 @@ extension FeedbackClient {
     /// so its absences are not evidence of moderation.
     func fetchCommentThread(
         featureRequestId: String,
-        maxPages: Int = Self.defaultMaxPages
+        maxPages: Int = Self.defaultMaxPages,
+        appKey: String? = nil
     ) async throws -> CommentThreadSnapshot {
         let effectiveMaxPages = max(1, maxPages)
         var collected: [FeatureRequestComment] = []
@@ -111,7 +127,8 @@ extension FeedbackClient {
             let page = try await fetchComments(
                 featureRequestId: featureRequestId,
                 limit: Self.commentsMaxPageSize,
-                cursor: cursor
+                cursor: cursor,
+                appKey: appKey
             )
             let freshComments = page.comments.filter { seenIDs.insert($0.id).inserted }
             collected.append(contentsOf: freshComments)
@@ -150,16 +167,34 @@ extension FeedbackClient {
     ///   - cursor: Opaque keyset cursor from a previous page's
     ///     ``ListCommentsResult/nextCursor``; omit for the first page.
     ///     Blank or whitespace-only values are dropped.
+    ///   - appKey: Optional public app key scoping the lookup to a specific
+    ///     portal (CupThread/SaaS#1649). When supplied and `featureRequestId`
+    ///     does not belong to that app, the server answers the same uniform 404
+    ///     (``FeedbackClientError/commentsUnavailable(message:requestId:)``).
+    ///     Omit or pass `nil` to preserve legacy unscoped behavior. Blank or
+    ///     whitespace-only values are dropped; non-empty values violating
+    ///     `AppKeyGrammar` throw ``FeedbackClientError/invalidInput(field:)``
+    ///     naming `"appKey"` locally before any network round trip.
     /// - Returns: The page's comments plus `total` / `hasMore` / `nextCursor`.
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when anonymous
-    ///   access is disabled for the app (HTTP 401),
+    ///   access is disabled for the app or when a presented Clerk session
+    ///   belongs to a banned, locked, or deleted account (HTTP 401, SEC-94 —
+    ///   discard a stored Clerk session only when this request presented it
+    ///   and your Clerk integration confirms it was rejected; otherwise treat
+    ///   as signed-out/retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session (HTTP 503,
+    ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` when the
     ///   server's permission policy rejects the read (HTTP 403),
     ///   ``FeedbackClientError/commentsUnavailable(message:requestId:)`` when
     ///   the server answers HTTP 404 with the documented JSON error envelope
-    ///   (comments are not available or disabled on this request),
+    ///   (comments are not available or disabled on this request, or the
+    ///   request does not belong to `appKey`),
     ///   ``FeedbackClientError/rateLimited(message:requestId:)`` when the shared per-client read
     ///   budget is exhausted (HTTP 429 — retryable after a short back-off),
+    ///   ``FeedbackClientError/invalidInput(field:)`` naming `"appKey"` when a
+    ///   non-empty `appKey` violates the app-key grammar,
     ///   ``FeedbackClientError/unexpectedStatus(code:message:requestId:)``
     ///   (including `400` for a malformed cursor, and a 404 that arrives
     ///   *without* the JSON envelope — a router fallback, deploy skew, or a
@@ -169,14 +204,15 @@ extension FeedbackClient {
     ///   whitespace-padded to nothing, or containing path/query/percent
     ///   characters — deep-link ids are untrusted input; rejected locally
     ///   with no request sent, same convention as
-    ///   ``FeedbackClient/fetchFeatureRequest(id:userToken:)`` and the vote
+    ///   ``FeedbackClient/fetchFeatureRequest(id:userToken:appKey:)`` and the vote
     ///   endpoints), or
     ///   ``FeedbackClientError/invalidResponse`` for a response that cannot
     ///   be interpreted as HTTP.
     public func fetchComments(
         featureRequestId: String,
         limit: Int,
-        cursor: String? = nil
+        cursor: String? = nil,
+        appKey: String? = nil
     ) async throws -> ListCommentsResult {
         let trimmedID = featureRequestId.trimmingCharacters(in: .whitespacesAndNewlines)
         // Deep-link, push, and share-link ids are untrusted input (BUG-31):
@@ -200,6 +236,12 @@ extension FeedbackClient {
         // here instead of letting invalid values reach it (#425).
         let effectiveLimit = min(max(1, limit), Self.commentsMaxPageSize)
         var queryItems = [URLQueryItem(name: "limit", value: String(effectiveLimit))]
+        if let scopedAppKey = appKey?.nilIfEmpty {
+            guard AppKeyGrammar.isValid(scopedAppKey) else {
+                throw FeedbackClientError.invalidInput(field: "appKey")
+            }
+            queryItems.append(URLQueryItem(name: "appKey", value: scopedAppKey))
+        }
         if let cursor = cursor?.nilIfEmpty {
             queryItems.append(URLQueryItem(name: "cursor", value: cursor))
         }
@@ -286,7 +328,7 @@ extension FeedbackClient {
     ///   ``FeedbackClientError/featureRequestNotFound(message:requestId:)``
     ///   when `featureRequestId` cannot be a valid feature-request id (same
     ///   local not-found convention as
-    ///   ``FeedbackClient/fetchFeatureRequest(id:userToken:)`` — nothing was
+    ///   ``FeedbackClient/fetchFeatureRequest(id:userToken:appKey:)`` — nothing was
     ///   sent), or
     ///   ``FeedbackClientError/unexpectedStatus(code:message:requestId:)``
     ///   or ``FeedbackClientError/invalidResponse`` otherwise.

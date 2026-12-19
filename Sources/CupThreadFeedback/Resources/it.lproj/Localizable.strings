@@ -254,3 +254,10 @@
 
 /* issue #656: erasure refused because the identity storage could not be read */
 "cupthread.error.identity_storage_inaccessible" = "La cancellazione dei dati non è stata completata: non è stato possibile leggere l'archiviazione sicura del dispositivo. Nulla è stato inviato o eliminato: sblocca il dispositivo e riprova.";
+
+/* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
+"cupthread.error.replayed_signature" = "La firma di questo aggiornamento di pagamento è già stata utilizzata. Attendi un momento e riprova se devi ancora inviare un aggiornamento.";
+"cupthread.error.user_token_identity_mismatch" = "Questo account è collegato a un altro profilo dispositivo. Ricollega il tuo account e riprova.";
+"cupthread.error.already_linked" = "Questo profilo dispositivo è già collegato a un altro account.";
+"cupthread.error.upload_slot_busy" = "Un altro caricamento è già in corso per questa sessione. Attendi un momento e riprova.";
+"cupthread.error.upload_isolate_busy" = "Il server di caricamento è occupato al momento. Attendi un momento e riprova.";

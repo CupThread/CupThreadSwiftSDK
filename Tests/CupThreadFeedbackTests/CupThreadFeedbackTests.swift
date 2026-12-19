@@ -1510,13 +1510,12 @@ struct FeedbackClientUploadTests {
     ]
     let uploadedJSON: [String: Any] = [
         "uploadId": "upl-1",
-        "clientFileId": "file-1",
-        "filename": "f.txt",
-        "contentType": "text/plain",
-        "sizeBytes": 4,
-        "sha256": "abc",
+        "status": "uploaded",
         "stored": true,
-        "downloadUrl": "https://example.com/f.txt"
+        "filename": "f.txt",
+        "mimeType": "text/plain",
+        "size": 4,
+        "sha256": "abc"
     ]
 
     /// Handles the full session flow: POST /uploads/sessions then PUT /uploads/{id}.
@@ -1570,8 +1569,9 @@ struct FeedbackClientUploadTests {
 
         #expect(attachment.uploadId == "upl-1")
         #expect(attachment.key == "upl-1")
+        #expect(attachment.mimeType == "text/plain")
         #expect(attachment.size == 4)
-        #expect(attachment.url == URL(string: "https://example.com/f.txt"))
+        #expect(attachment.url == baseURL.appending(path: "/api/v1/uploads/upl-1"))
     }
 
     @Test func sessionCreateWithoutTokenFallsBackToSharedStore() async throws {

@@ -254,3 +254,10 @@
 
 /* issue #656: erasure refused because the identity storage could not be read */
 "cupthread.error.identity_storage_inaccessible" = "无法完成数据删除：无法读取设备的安全存储。未发送或删除任何内容——请解锁设备后重试。";
+
+/* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
+"cupthread.error.replayed_signature" = "此付费信息更新的签名已被使用。如仍需发送更新，请稍候重试。";
+"cupthread.error.user_token_identity_mismatch" = "此账号已关联到另一个设备资料。请重新关联账号后再试。";
+"cupthread.error.already_linked" = "此设备资料已关联到另一个账号。";
+"cupthread.error.upload_slot_busy" = "当前会话中已有其他上传正在进行。请稍候再试。";
+"cupthread.error.upload_isolate_busy" = "上传服务器当前繁忙。请稍候再试。";

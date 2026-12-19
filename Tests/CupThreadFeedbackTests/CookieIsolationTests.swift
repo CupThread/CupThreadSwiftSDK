@@ -119,12 +119,12 @@ struct CookieIsolationTests {
         ]
         let uploadedJSON: [String: Any] = [
             "uploadId": "upl-1",
-            "clientFileId": "file-1",
-            "filename": "f.png",
-            "contentType": "image/png",
-            "sizeBytes": 5,
+            "status": "uploaded",
             "stored": true,
-            "downloadUrl": "https://\(host)/f.png"
+            "filename": "f.png",
+            "mimeType": "image/png",
+            "size": 5,
+            "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         ]
 
         let captured = CaptureBox<[URLRequest]>()

@@ -50,7 +50,7 @@ Comment creation is signed-in-only on the CupThread API — create the client wi
 - ``ListCommentsResult``: One cursor-paged batch of comments. ``ListCommentsResult/total`` is the visible thread size, not the page length.
 - ``CommentDraft``: A new comment before submission.
 - ``CommentsView``: Flat comment thread with @author replies and a deliberate signed-out state. The thread loads every page.
-- ``FeedbackClient/fetchComments(featureRequestId:maxPages:)``, ``FeedbackClient/fetchComments(featureRequestId:limit:cursor:)``, ``FeedbackClient/postComment(featureRequestId:draft:userToken:)``
+- ``FeedbackClient/fetchComments(featureRequestId:maxPages:appKey:)``, ``FeedbackClient/fetchComments(featureRequestId:limit:cursor:appKey:)``, ``FeedbackClient/postComment(featureRequestId:draft:userToken:)``
 
 ## User profiles
 

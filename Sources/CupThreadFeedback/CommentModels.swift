@@ -159,7 +159,7 @@ public struct CommentDraft: Equatable, Sendable {
 ///
 /// The endpoint pages oldest-first with an opaque keyset cursor over
 /// `(createdAt, id)`. Pass ``nextCursor`` back as the `cursor` parameter of
-/// ``FeedbackClient/fetchComments(featureRequestId:limit:cursor:)`` to fetch
+/// ``FeedbackClient/fetchComments(featureRequestId:limit:cursor:appKey:)`` to fetch
 /// the following page. ``total`` is the visible thread size — hidden and
 /// deleted comments are excluded — and is not the length of ``comments``
 /// on this page. Bodies published before pagination shipped (no `total` /

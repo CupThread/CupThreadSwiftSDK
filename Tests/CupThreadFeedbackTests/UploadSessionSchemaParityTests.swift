@@ -135,4 +135,29 @@ struct UploadSessionSchemaParityTests {
             """
         )
     }
+
+    /// Issue #643 guard: every live coding key decoded by ``UploadedFile`` must
+    /// exist on the live OpenAPI `UploadedFileResponse` component so a schema
+    /// rename breaks CI instead of silently degrading to local fallbacks.
+    @Test func uploadedFileCodingKeysMatchLiveUploadedFileResponseSchema() async throws {
+        guard let spec = try await Self.fetchLiveSpecRecordingInconclusive() else { return }
+        let receipt = try #require(
+            spec.components.schemas["UploadedFileResponse"]?.properties,
+            "The live OpenAPI document no longer carries UploadedFileResponse — update this suite"
+        )
+        let documentedKeys = Set(receipt.keys)
+        let extraKeys = UploadedFile.liveSchemaCodingKeys.subtracting(documentedKeys)
+        #expect(
+            extraKeys.isEmpty,
+            "UploadedFile decodes keys not present on live UploadedFileResponse: \(extraKeys.sorted()) (#643)"
+        )
+        #expect(
+            receipt["mimeType"]?.type == "string",
+            "Expected UploadedFileResponse.mimeType to be string"
+        )
+        #expect(
+            receipt["size"]?.type == "integer",
+            "Expected UploadedFileResponse.size to be integer"
+        )
+    }
 }

@@ -332,7 +332,13 @@ public struct CommentsView: View {
         isAuthenticated = await client.resolveAuthenticatedAccess()
         isCommentsUnavailable = false
         do {
-            let snapshot = try await client.fetchCommentThread(featureRequestId: featureRequestId)
+            let scopedAppKey = AppKeyGrammar.isValid(client.configuration.appKey)
+                ? client.configuration.appKey
+                : nil
+            let snapshot = try await client.fetchCommentThread(
+                featureRequestId: featureRequestId,
+                appKey: scopedAppKey
+            )
             // A superseded load (pull-to-refresh racing the initial task,
             // retry taps stacking up) must not clobber the newer run's
             // comments.

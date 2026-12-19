@@ -22,8 +22,16 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
     /// developer-facing diagnostic naming the violated rule; it is never
     /// shown to end users. Fix the ``FeedbackClientConfiguration`` and retry.
     case invalidConfiguration(message: String)
-    /// The endpoint requires a signed-in user — e.g. the app's changelog
-    /// is restricted and anonymous access is disabled (`401 authentication_required`).
+    /// The endpoint requires a signed-in user — e.g. the app's changelog or
+    /// roadmap is restricted and anonymous access is disabled, no bearer token
+    /// was presented by the authentication provider, or a presented Clerk
+    /// session belongs to a banned, locked, or deleted account
+    /// (`401 authentication_required`, SEC-94). Because this error does not
+    /// identify which session was rejected (and also fires when no bearer was
+    /// attached), discard a stored Clerk session only when the failing request
+    /// actually presented that session and your Clerk integration confirms it
+    /// was rejected; if no bearer was attached or the active session changed,
+    /// treat this as signed-out/retry rather than clearing session state.
     case authenticationRequired
     /// The server's permission policy rejected the action (HTTP 403) — e.g.
     /// anonymous feedback or voting is disabled for the app in the CupThread
@@ -137,15 +145,70 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
     /// device clock skew. Ensure the device clock is set correctly and let the
     /// SDK retry with a fresh signature.
     case staleSignature(message: String?, requestId: String?)
+    /// The `(userToken, timestamp, signature)` signing tuple on
+    /// `PUT /api/v1/public/apps/{appKey}/user` has already been used
+    /// (HTTP 409 `replayed_signature`, CupThread/SaaS#1638), so this request
+    /// wrote nothing. Each verified signing tuple is single-use; if this was an
+    /// exact repeat of an earlier update, that earlier request applied, whereas
+    /// a distinct request whose canonical fields round to the same tuple (e.g.
+    /// two `mrr` values rounding to the same two decimal places within the same
+    /// corrected-clock second) leaves the earlier payload's values in place.
+    /// This is not an authentication or signature-validity failure and is never
+    /// retried automatically. Because public `updateUserAttributes` overloads
+    /// truncate the corrected clock to whole epoch seconds, wait until the
+    /// corrected timestamp advances (the next second) before retrying identical
+    /// attributes via
+    /// ``FeedbackClient/updateUserAttributes(isPaying:plan:mrr:currency:userToken:signingSecret:)-(Bool?,_,_,_,_,_)``.
+    case replayedSignature(message: String?, requestId: String?)
+    /// The presented session is linked to a different end-user profile than the
+    /// `userToken` addressed by `PUT /api/v1/public/apps/{appKey}/user`
+    /// (HTTP 409 `user_token_identity_mismatch`, CupThread/SaaS#1599), or the
+    /// profile changed ownership concurrently. Applies to both signed and
+    /// unsigned writes. Recoverable: call
+    /// ``FeedbackClient/linkEndUser(sessionToken:userToken:)`` with the same
+    /// Clerk account and `userToken` that produced the mismatch — which rebinds
+    /// the account's profile and merges any unclaimed anonymous activity in one
+    /// transaction (CupThread/SaaS#1613) — then retry the attribute write for
+    /// that same `(account, userToken)` cohort. If the signed-in account or
+    /// `userToken` changed in the meantime, do not replay the old pending
+    /// attributes; re-read and re-evaluate attributes for the current identity
+    /// first. Do not retry in an unbounded loop: if the re-link itself throws
+    /// ``alreadyLinked(message:requestId:)``, the profile belongs to a
+    /// different account.
+    case userTokenIdentityMismatch(message: String?, requestId: String?)
+    /// The anonymous profile addressed by `POST /api/v1/me/link` is already
+    /// confirmed to a different authenticated account (HTTP 409 `already_linked`).
+    /// This is a non-retryable account conflict. Note that unclaimed anonymous
+    /// install profiles no longer produce this error: they merge into the
+    /// signed-in account's profile and succeed with HTTP 200 (CupThread/SaaS#1613).
+    case alreadyLinked(message: String?, requestId: String?)
     /// The upload session expired before the file could be uploaded
     /// (HTTP 401 `session_expired` / `session_invalid_or_expired`). Remove
     /// and re-attach the file to create a fresh upload session and try again.
     case uploadSessionExpired(message: String?, requestId: String?)
     /// The upload session was invalid, unknown, or no longer pending
     /// (HTTP 401 `session_invalid`, HTTP 409 `session_not_pending` /
-    /// `already_uploaded`). Remove and re-attach the file to create a fresh
-    /// upload session and try again.
+    /// `already_uploaded` / `upload_slots_exhausted`). Non-retryable for that
+    /// item; remove and re-attach the file to create a fresh upload session.
     case uploadSessionInvalid(message: String?, requestId: String?)
+    /// Another upload for the same session holds an in-flight claim, or this
+    /// upload lost its claim lease before settling (HTTP 409 `upload_slot_busy`,
+    /// CupThread/SaaS#1533/#1579). Retryable after a short backoff once the
+    /// active sibling settles or its lease expires (~120 s) — distinct from the
+    /// terminal ``uploadSessionInvalid(message:requestId:)`` (`already_uploaded`).
+    case uploadSlotBusy(message: String?, requestId: String?)
+    /// The upload server's isolate parse budget is temporarily exhausted
+    /// (HTTP 503 `upload_isolate_busy`, CupThread/SaaS#1534). Retryable with
+    /// backoff; honor ``retryAfter`` when provided.
+    case uploadIsolateBusy(message: String?, retryAfter: TimeInterval?, requestId: String?)
+    /// The server is temporarily unavailable to complete the request
+    /// (HTTP 503) — for example `POST /api/v1/me/erase` when the server-side
+    /// verified-email lookup fails before any mutation (CupThread/SaaS#1600),
+    /// or public roadmap/changelog/write endpoints when Clerk session
+    /// verification configuration is unavailable (SEC-95). Transient and
+    /// retryable: honor ``retryAfter`` with backoff instead of retrying in a
+    /// tight loop.
+    case serviceUnavailable(message: String?, retryAfter: TimeInterval?, requestId: String?)
     /// A feedback submission referenced an attachment upload ID that was already
     /// finalized into another submission (HTTP 409 `already_finalized`).
     /// The losing request creates no duplicate submission and consumes no monthly quota.
@@ -305,7 +368,10 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
              .subscriptionInactive, .dailyStorageQuotaExceeded, .turnstileRequired,
              .commentsUnavailable, .emailNotVerified, .invalidParent,
              .paymentAttributesRequireSignature, .sdkSigningSecretNotConfigured,
-             .invalidSignature, .staleSignature, .uploadSessionExpired, .uploadSessionInvalid,
+             .invalidSignature, .staleSignature, .replayedSignature,
+             .userTokenIdentityMismatch, .alreadyLinked,
+             .uploadSessionExpired, .uploadSessionInvalid, .uploadSlotBusy,
+             .uploadIsolateBusy, .serviceUnavailable,
              .alreadyFinalized, .imageUploadFailed, .reservedPlanValue, .textTooLong,
              .attributeNotClearable, .invalidEmailAddress, .invalidAttributeValue, .tooManyAttachments,
              .invalidInput, .invalidIdentityToken:
@@ -395,9 +461,21 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
             return requestId
         case .staleSignature(_, let requestId):
             return requestId
+        case .replayedSignature(_, let requestId):
+            return requestId
+        case .userTokenIdentityMismatch(_, let requestId):
+            return requestId
+        case .alreadyLinked(_, let requestId):
+            return requestId
         case .uploadSessionExpired(_, let requestId):
             return requestId
         case .uploadSessionInvalid(_, let requestId):
+            return requestId
+        case .uploadSlotBusy(_, let requestId):
+            return requestId
+        case .uploadIsolateBusy(_, _, let requestId):
+            return requestId
+        case .serviceUnavailable(_, _, let requestId):
             return requestId
         case .alreadyFinalized(_, let requestId):
             return requestId
@@ -495,10 +573,24 @@ public enum FeedbackClientError: LocalizedError, Equatable, Sendable {
             return CupThreadStrings.tr("cupthread.error.invalid_signature") + Self.requestIdSuffix(requestId)
         case .staleSignature(_, let requestId):
             return CupThreadStrings.tr("cupthread.error.stale_signature") + Self.requestIdSuffix(requestId)
+        case .replayedSignature(_, let requestId):
+            return CupThreadStrings.tr("cupthread.error.replayed_signature") + Self.requestIdSuffix(requestId)
+        case .userTokenIdentityMismatch(_, let requestId):
+            return CupThreadStrings.tr("cupthread.error.user_token_identity_mismatch") + Self.requestIdSuffix(requestId)
+        case .alreadyLinked(_, let requestId):
+            return CupThreadStrings.tr("cupthread.error.already_linked") + Self.requestIdSuffix(requestId)
         case .uploadSessionExpired(_, let requestId):
             return CupThreadStrings.tr("cupthread.error.upload_session_expired") + Self.requestIdSuffix(requestId)
         case .uploadSessionInvalid(_, let requestId):
             return CupThreadStrings.tr("cupthread.error.upload_session_invalid") + Self.requestIdSuffix(requestId)
+        case .uploadSlotBusy(_, let requestId):
+            return CupThreadStrings.tr("cupthread.error.upload_slot_busy") + Self.requestIdSuffix(requestId)
+        case .uploadIsolateBusy(_, _, let requestId):
+            return CupThreadStrings.tr("cupthread.error.upload_isolate_busy") + Self.requestIdSuffix(requestId)
+        case .serviceUnavailable(_, _, let requestId):
+            // Same copy as `.unexpectedStatus(code: 503)` so transient
+            // server-unavailability errors read identically across surfaces.
+            return CupThreadStrings.tr("cupthread.error.http_server_busy") + Self.requestIdSuffix(requestId)
         case .alreadyFinalized(_, let requestId):
             // Raw server body stays off the user-facing copy (#257); callers
             // can read the associated `message` programmatically.
@@ -671,6 +763,56 @@ public extension FeedbackClientError {
     /// locally, before any request was sent.
     static func invalidAttributeValue(attribute: String, message: String?) -> FeedbackClientError {
         .invalidAttributeValue(attribute: attribute, message: message, requestId: nil)
+    }
+
+    /// The server-advised retry delay in seconds parsed from the response's
+    /// `Retry-After` header, when this error carries one (``serviceUnavailable(message:retryAfter:requestId:)``
+    /// and ``uploadIsolateBusy(message:retryAfter:requestId:)``). Honor this
+    /// delay with backoff rather than retrying in a tight loop.
+    var retryAfter: TimeInterval? {
+        switch self {
+        case .uploadIsolateBusy(_, let retryAfter, _),
+             .serviceUnavailable(_, let retryAfter, _):
+            return retryAfter
+        default:
+            return nil
+        }
+    }
+
+    /// Convenience constructor for ``replayedSignature(message:requestId:)`` with no request id.
+    static func replayedSignature(message: String? = nil) -> FeedbackClientError {
+        .replayedSignature(message: message, requestId: nil)
+    }
+
+    /// Convenience constructor for ``userTokenIdentityMismatch(message:requestId:)`` with no request id.
+    static func userTokenIdentityMismatch(message: String? = nil) -> FeedbackClientError {
+        .userTokenIdentityMismatch(message: message, requestId: nil)
+    }
+
+    /// Convenience constructor for ``alreadyLinked(message:requestId:)`` with no request id.
+    static func alreadyLinked(message: String? = nil) -> FeedbackClientError {
+        .alreadyLinked(message: message, requestId: nil)
+    }
+
+    /// Convenience constructor for ``uploadSlotBusy(message:requestId:)`` with no request id.
+    static func uploadSlotBusy(message: String? = nil) -> FeedbackClientError {
+        .uploadSlotBusy(message: message, requestId: nil)
+    }
+
+    /// Convenience constructor for ``uploadIsolateBusy(message:retryAfter:requestId:)`` with no request id.
+    static func uploadIsolateBusy(
+        message: String? = nil,
+        retryAfter: TimeInterval? = nil
+    ) -> FeedbackClientError {
+        .uploadIsolateBusy(message: message, retryAfter: retryAfter, requestId: nil)
+    }
+
+    /// Convenience constructor for ``serviceUnavailable(message:retryAfter:requestId:)`` with no request id.
+    static func serviceUnavailable(
+        message: String? = nil,
+        retryAfter: TimeInterval? = nil
+    ) -> FeedbackClientError {
+        .serviceUnavailable(message: message, retryAfter: retryAfter, requestId: nil)
     }
 
     /// Convenience constructor for ``tooManyAttachments(message:requestId:)``

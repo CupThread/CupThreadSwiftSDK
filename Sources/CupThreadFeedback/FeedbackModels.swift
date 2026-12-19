@@ -70,22 +70,23 @@ public struct FeedbackAttachment: Codable, Equatable, Sendable, Identifiable {
     /// Server-assigned identifier for the upload. For session uploads this
     /// equals ``uploadId``; kept for display fallbacks and legacy references.
     public let key: String
-    /// URL associated with the attachment's bytes — not a public fetch
-    /// location. When the upload response carries a server-issued
-    /// `downloadUrl`, this is that URL after the SDK's host validation: the
-    /// authorized download endpoint, usable once the feedback submission
-    /// finalizes. Otherwise (uploads are stored as private attachments and
-    /// the response carries no delivery fields) it falls back to the
-    /// session's opaque slot upload URL. Treat the value as opaque either
-    /// way: private attachments are retrievable only through the authorized,
-    /// signed download flow after finalization, never as a publicly
-    /// fetchable asset.
+    /// Opaque URL associated with the attachment — the session's slot upload
+    /// URL today, and never a fetchable asset location. Current deployments do
+    /// not serve a `downloadUrl` on `UploadedFileResponse` (signed downloads
+    /// are minted server-side only after the feedback submission finalizes,
+    /// through the authorized download endpoint); if a legacy deployment
+    /// returns `downloadUrl`, the SDK validates it against the same-origin /
+    /// registrable-domain policy (SEC-32) before propagating it here. Treat
+    /// this URL as opaque in all cases.
     public let url: URL
-    /// Original filename, when one was provided with the upload.
+    /// Filename reported by the server's upload receipt, falling back to the
+    /// caller-supplied filename or slot `clientFileId` when omitted.
     public let filename: String?
-    /// MIME type of the uploaded file, when known.
+    /// Server-authoritative MIME type from the upload receipt (`mimeType`),
+    /// falling back to the caller's declared content type when omitted.
     public let mimeType: String?
-    /// File size in bytes, when the server reported it.
+    /// Server-authoritative file size in bytes from the upload receipt
+    /// (`size`), falling back to the local byte count when omitted.
     public let size: Int?
 
     /// Stable identity for `Identifiable`; equal to ``key``.

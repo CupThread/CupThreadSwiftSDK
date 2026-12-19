@@ -138,13 +138,12 @@ struct RedirectPolicyTests {
     private var uploadedJSON: [String: Any] {
         [
             "uploadId": "upl-rp-1",
-            "clientFileId": "file-1",
-            "filename": "f.txt",
-            "contentType": "text/plain",
-            "sizeBytes": 4,
-            "sha256": "abc",
+            "status": "uploaded",
             "stored": true,
-            "downloadUrl": "https://\(host)/f.txt"
+            "filename": "f.txt",
+            "mimeType": "text/plain",
+            "size": 4,
+            "sha256": "abc"
         ]
     }
 

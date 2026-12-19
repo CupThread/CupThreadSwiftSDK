@@ -254,3 +254,10 @@
 
 /* issue #656: erasure refused because the identity storage could not be read */
 "cupthread.error.identity_storage_inaccessible" = "La suppression des données n'a pas pu être effectuée : le stockage sécurisé de l'appareil n'a pas pu être lu. Rien n'a été envoyé ni supprimé — déverrouillez votre appareil et réessayez.";
+
+/* API sync (#663, #653, #661, #645, #651): replayed signature, identity mismatch, link conflict, retryable upload busy states */
+"cupthread.error.replayed_signature" = "La signature de cette mise à jour de paiement a déjà été utilisée. Patientez un instant puis réessayez si vous devez toujours envoyer une mise à jour.";
+"cupthread.error.user_token_identity_mismatch" = "Ce compte est associé à un autre profil d'appareil. Associez de nouveau votre compte et réessayez.";
+"cupthread.error.already_linked" = "Ce profil d'appareil est déjà associé à un autre compte.";
+"cupthread.error.upload_slot_busy" = "Un autre téléversement est déjà en cours pour cette session. Veuillez patienter un instant et réessayer.";
+"cupthread.error.upload_isolate_busy" = "Le serveur de téléversement est actuellement occupé. Veuillez patienter un instant et réessayer.";

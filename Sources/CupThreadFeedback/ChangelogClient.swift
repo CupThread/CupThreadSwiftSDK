@@ -145,7 +145,14 @@ extension FeedbackClient {
     ///   defaults to ``FeedbackClient/defaultMaxPages`` (100).
     /// - Returns: All published entries, newest first.
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when anonymous
-    ///   changelog access is disabled (HTTP 401),
+    ///   changelog access is disabled or when a presented Clerk session belongs
+    ///   to a banned, locked, or deleted account (HTTP 401, SEC-94 — discard
+    ///   a stored Clerk session only when this request presented it and your
+    ///   Clerk integration confirms it was rejected; otherwise treat as
+    ///   signed-out/retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session (HTTP 503,
+    ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` when the
     ///   server's permission policy rejects the read (HTTP 403),
     ///   ``FeedbackClientError/rateLimited(message:requestId:)``
@@ -208,7 +215,14 @@ extension FeedbackClient {
     /// - Returns: The page's entries plus `hasMore`/`nextCursor` paging
     ///   metadata.
     /// - Throws: ``FeedbackClientError/authenticationRequired`` when anonymous
-    ///   changelog access is disabled (HTTP 401),
+    ///   changelog access is disabled or when a presented Clerk session belongs
+    ///   to a banned, locked, or deleted account (HTTP 401, SEC-94 — discard
+    ///   a stored Clerk session only when this request presented it and your
+    ///   Clerk integration confirms it was rejected; otherwise treat as
+    ///   signed-out/retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session (HTTP 503,
+    ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
     ///   ``FeedbackClientError/forbidden(message:requestId:)`` when the
     ///   server's permission policy rejects the read (HTTP 403),
     ///   ``FeedbackClientError/rateLimited(message:requestId:)``
@@ -285,8 +299,14 @@ extension FeedbackClient {
     ///   locally, before any network round trip),
     ///   ``FeedbackClientError/authenticationRequired`` when `userToken` is
     ///   blank, whitespace-only, or contains a newline (all rejected before
-    ///   any network round trip), or when anonymous
-    ///   changelog access is disabled (HTTP 401),
+    ///   any network round trip), when anonymous changelog access is disabled,
+    ///   or when a presented Clerk session belongs to a banned, locked, or
+    ///   deleted account (HTTP 401, SEC-94 — discard a stored Clerk session
+    ///   only when this request presented it and your Clerk integration
+    ///   confirms it was rejected; otherwise treat as signed-out/retry),
+    ///   ``FeedbackClientError/serviceUnavailable(message:retryAfter:requestId:)``
+    ///   when the API cannot verify a presented Clerk session (HTTP 503,
+    ///   SEC-95 — honor ``FeedbackClientError/retryAfter`` with backoff),
     ///   ``FeedbackClientError/turnstileRequired(message:requestId:)`` when
     ///   human verification is required or rejected (HTTP 403 `turnstile_verification_failed`),
     ///   ``FeedbackClientError/emailNotVerified(message:requestId:)`` when the

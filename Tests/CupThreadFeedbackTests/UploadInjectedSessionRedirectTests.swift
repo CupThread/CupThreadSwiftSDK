@@ -210,10 +210,12 @@ struct UploadInjectedSessionRedirectTests {
     private static let uploadedJSON = """
     {
         "uploadId": "upl-ri-1",
+        "status": "uploaded",
+        "stored": true,
         "filename": "f.txt",
-        "contentType": "text/plain",
-        "sizeBytes": 4,
-        "downloadUrl": "/f.txt"
+        "mimeType": "text/plain",
+        "size": 4,
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
     }
     """
 
